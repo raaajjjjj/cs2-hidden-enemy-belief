@@ -52,11 +52,12 @@ Instead, because $p \in \Delta^{C-1}$ is the marginal over a randomly drawn unse
 | Navmesh Diffusion | `4.6557` | `4.2642` | `4.6087` | `0.00591` |
 | Empirical Side × Time Prior | `4.3210` | `4.8318` | `3.9818` | `0.00199` |
 | **`BeliefGRU` (3 seeds/fold, Cal.)** | **`3.6616`** | **`3.1386`** | **`3.6533`** | **`0.00072`** |
-| Shuffle Null (5 seeds) | `4.9099` | `5.4496` | `4.5541` | — |
+| `BeliefTransformer` (1 seed/fold, Cal.) | `3.7281` | `3.2433` | `3.6947` | `0.00459` |
+| Shuffle Null (GRU 5 seeds) | `4.9099` | `5.4496` | `4.5541` | — |
 
-- **Gate Criterion 1 (Overall vs. EmpPrior):** `-0.6595` nats (`95% CI [-0.6932, -0.6261]`, `p < 1e-4`) — **PASS**.
-- **Gate Criterion 2 (`0–15 s` vs. EmpPrior):** `-1.7109` nats (`95% CI [-1.7688, -1.6486]`, `p < 1e-4`) — **PASS**.
-- **Gate Criterion 3 (Shuffle Null):** `+1.25` nats overall, **`+2.31` nats in `0–15 s`** — **PASS**.
-- **Audio-leakage check:** Zeroing out all teammate view angles `(cos yaw, sin yaw)` barely changed overall NLL (`+0.027`) and left `0–15 s` intact (`3.1386 -> 3.1278`).
+- **Gate Criterion 1 (Overall vs. EmpPrior):** `-0.6595` nats (`95% CI [-0.6932, -0.6261]`, `p < 1e-4`) — **PASS** (`BeliefTransformer`: `-0.5930` nats, **PASS**).
+- **Gate Criterion 2 (`0–15 s` vs. EmpPrior):** `-1.7109` nats (`95% CI [-1.7688, -1.6486]`, `p < 1e-4`) — **PASS** (`BeliefTransformer`: `-1.6000` nats, **PASS**).
+- **Gate Criterion 3 (Shuffle Null):** `+1.25` nats overall, **`+2.31` nats in `0–15 s`** — **PASS** (`BeliefTransformer`: `+1.24` / `+2.24`).
+- **Audio-leakage & Architecture checks:** Zeroing out all teammate view angles `(cos yaw, sin yaw)` barely changed overall NLL (`+0.027`) and left `0–15 s` intact (`3.1386 -> 3.1278`). Meanwhile, 3-seed `BeliefGRU` outperformed 1-seed `BeliefTransformer` on `30/30` matches (`-0.0665` overall, `-0.1047` in `0–15 s`) with `6.4×` lower calibration error while running `~4×` faster on CPU.
 
 Full code, Rust leakage tests, interactive radar explorer, and raw metrics: [github.com/raaajjjjj/cs2-hidden-enemy-belief](https://github.com/raaajjjjj/cs2-hidden-enemy-belief).

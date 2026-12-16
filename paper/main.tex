@@ -1,5 +1,5 @@
 \documentclass[conference]{IEEEtran}
-\usepackage{amsmath,amssymb,booktabs,graphicx,hyperref}
+\usepackage{amsmath,amssymb,booktabs,graphicx,hyperref,microtype}
 
 \title{Calibrated Belief-State Estimation Under Partial Observability in Counter-Strike 2}
 
@@ -13,7 +13,7 @@
 \maketitle
 
 \begin{abstract}
-Tactical first-person shooters are partially observable multi-agent games in which macro decisions depend on reasoning about unseen opponents across complex 3D map geometry. Before investing in full reinforcement learning simulators or multi-agent self-play, we isolate and test whether a sequence model restricted strictly to legal team-level observations can predict calibrated spatial probability distributions over hidden enemy positions from Counter-Strike 2 (CS2) replay files. We build a zero-leakage Rust ETL pipeline (combining Source 2 replay decoding, $\pm 45^\circ$ field-of-view checks, bounding-volume-hierarchy line-of-sight raycasting, smoke occlusion, flash-blindness filtering, and navmesh clustering) and evaluate models out-of-fold across 30 professional \texttt{de\_mirage} matches (789,331 frames at 8~Hz; 3,031,910 unseen-enemy targets). Crucially, we show that an unstratified comparison against navmesh diffusion overstates dynamic tracking because 74.9\% of targets are \texttt{never\_seen} early-round opponents well predicted by a static \texttt{side $\times$ elapsed\_time} clock prior (3.9818 NLL). Under a pre-registered 5-fold match-clustered gate, a calibrated 3-seed \texttt{BeliefGRU} ensemble beats the empirical clock prior both overall (3.6616 vs.\ 4.3210 NLL, $-0.6595$ nats, 95\% CI $[-0.6932, -0.6261]$) and in the dynamic $0\text{--}15\text{ s}$ recently-seen strata (3.1386 vs.\ 4.8318 NLL, $-1.7109$ nats, 95\% CI $[-1.7688, -1.6486]$), collapses under a same-(\texttt{side}, \texttt{time}) shuffle null ($+1.2483$ nats overall, $+2.3110$ in $0\text{--}15\text{ s}$), and achieves an expected-count ECE of 0.00072 after validation temperature scaling.
+Tactical first-person shooters are partially observable multi-agent games in which macro decisions depend on reasoning about unseen opponents across complex 3D map geometry. Before investing in full reinforcement learning simulators or multi-agent self-play, we isolate and test whether sequence models restricted strictly to legal team-level observations can predict calibrated spatial probability distributions over hidden enemy positions from Counter-Strike 2 (CS2) replay files. We build a zero-leakage Rust ETL pipeline (combining Source 2 replay decoding, $\pm 45^\circ$ field-of-view checks, bounding-volume-hierarchy line-of-sight raycasting, smoke occlusion, flash-blindness filtering, and navmesh clustering) and evaluate causal models out-of-fold across 30 professional \texttt{de\_mirage} matches (789,331 frames at 8~Hz; 3,031,910 unseen-enemy targets). Crucially, we show that an unstratified comparison against navmesh diffusion overstates dynamic tracking because 74.9\% of targets are \texttt{never\_seen} early-round opponents well predicted by a static \texttt{side $\times$ elapsed\_time} clock prior (3.9818 NLL). Under a pre-registered 5-fold match-clustered gate, both a calibrated 3-seed \texttt{BeliefGRU} ensemble and a 1-seed \texttt{BeliefTransformer} beat the empirical clock prior overall (3.6616 and 3.7281 vs.\ 4.3210 NLL; $p < 10^{-4}$) and in the dynamic $0\text{--}15\text{ s}$ recently-seen strata (3.1386 and 3.2433 vs.\ 4.8318 NLL; $p < 10^{-4}$), and collapse under a same-(\texttt{side}, \texttt{time}) shuffle null ($+1.2483$ and $+1.2386$ nats overall). \texttt{BeliefGRU} outperforms \texttt{BeliefTransformer} on all 30 matches ($-0.0665$ nats overall, $-0.1047$ nats in $0\text{--}15\text{ s}$) and achieves an expected-count ECE of 0.00072 after validation temperature scaling.
 \end{abstract}
 
 \section{Introduction}
@@ -47,45 +47,62 @@ Before inspecting 30-match test folds, we committed \texttt{Gate.md} requiring: 
 
 \section{Results}
 
-\begin{table}[t]
+\begin{table*}[t]
 \centering
-\caption{30-Match 5-Fold Out-of-Fold Evaluation on \texttt{de\_mirage} (789,331 Frames)}
+\caption{30-Match 5-Fold Out-of-Fold Evaluation on \texttt{de\_mirage} (789,331 Frames; 3,031,910 Targets)}
 \label{tab:main}
-\resizebox{\columnwidth}{!}{%
-\begin{tabular}{lccccc}
+\small
+\setlength{\tabcolsep}{5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccccccc}
 \toprule
-Predictor & Overall & 0--15\,s & never\_seen & Brier & ECE ($K{\cdot}p{\ge}0.02$) \\
+Predictor & Overall NLL $\downarrow$ & $0\text{--}15\text{ s}$ $\downarrow$ & $15\text{ s}+$ $\downarrow$ & \texttt{never\_seen} $\downarrow$ & Brier $\downarrow$ & ECE ($K{\cdot}p{\ge}0.02$) $\downarrow$ & ECE ($q{>}0.05$) $\downarrow$ \\
 \midrule
-Uniform (masked) & 4.7825 & 4.4907 & 4.7230 & 0.02122 & 0.00128 \\
-Navmesh Diffusion & 4.6557 & 4.2642 & 4.6087 & 0.02116 & 0.00591 \\
-Empirical Side$\times$Time Prior & 4.3210 & 4.8318 & 3.9818 & 0.02039 & 0.00199 \\
-BeliefGRU (3 seeds, Cal.) & \textbf{3.6616} & \textbf{3.1386} & \textbf{3.6533} & \textbf{0.01865} & \textbf{0.00072} \\
-BeliefGRU (Ally Yaw Abl.) & 3.6882 & 3.1278 & 3.6816 & 0.01870 & 0.00130 \\
-BeliefTransformer (1 seed) & \multicolumn{5}{c}{\textit{[PENDING 5-FOLD RUN]}} \\
-Shuffle Null (5 seeds) & 4.9099 & 5.4496 & 4.5541 & --- & --- \\
+Uniform (masked) & 4.7825 & 4.4907 & 5.1242 & 4.7230 & 0.02122 & 0.00128 & 0.01148 \\
+Navmesh Diffusion & 4.6557 & 4.2642 & 5.0459 & 4.6087 & 0.02116 & 0.00591 & 0.01665 \\
+Empirical Side$\times$Time Prior & 4.3210 & 4.8318 & 4.5903 & 3.9818 & 0.02039 & 0.00199 & 0.00941 \\
+\midrule
+BeliefGRU (3 seeds, Raw) & 3.6618 & \textbf{3.1119} & 4.1801 & 3.6576 & \textbf{0.01864} & 0.00324 & 0.00211 \\
+BeliefGRU (3 seeds, Cal.) & \textbf{3.6616} & 3.1386 & \textbf{4.1669} & \textbf{3.6533} & 0.01865 & \textbf{0.00072} & 0.00232 \\
+BeliefGRU (Ally Yaw Abl.) & 3.6882 & 3.1278 & 4.1984 & 3.6816 & 0.01870 & 0.00130 & \textbf{0.00197} \\
+BeliefGRU Shuffle Null (5 seeds) & 4.9099 & 5.4496 & --- & 4.5541 & --- & --- & --- \\
+\midrule
+BeliefTransformer (1 seed, Raw) & 3.7341 & 3.2161 & 4.2633 & 3.7046 & 0.01880 & 0.00827 & 0.00685 \\
+BeliefTransformer (1 seed, Cal.) & 3.7281 & 3.2433 & 4.2391 & 3.6947 & 0.01878 & 0.00459 & 0.00334 \\
+BeliefTransformer (Ally Yaw Abl.) & 3.7736 & 3.2361 & 4.3063 & 3.7431 & 0.01888 & 0.00681 & 0.00582 \\
+BeliefTransformer Shuffle Null & 4.9667 & 5.4869 & --- & 4.6392 & --- & --- & --- \\
 \bottomrule
 \end{tabular}%
 }
-\end{table}
+\end{table*}
 
 \begin{figure*}[t]
 \centering
-\includegraphics[width=\textwidth]{../docs/figures/heatmap_over_time.png}
+\includegraphics[width=0.95\textwidth]{../docs/figures/heatmap_over_time.png}
 \caption{Out-of-fold 3-seed \texttt{BeliefGRU} spatial probability trajectory over the \texttt{de\_mirage} radar during a held-out pro round (\texttt{depo-vs-winners-m2-mirage}, Round 1, CT POV). Cyan triangles denote allies, white circles denote active smokes, and green crosses show true unseen opponent locations.}
 \label{fig:heatmap}
 \end{figure*}
 
-\begin{figure}[t]
+\begin{figure*}[t]
 \centering
-\includegraphics[width=0.92\columnwidth]{../docs/figures/oof_reliability_model_eqmass.png}
-\caption{Equal-mass expected-count calibration ($K \cdot p_c$ vs.\ empirical enemy count $n_c$) across 30 held-out OOF matches ($K \cdot p_c \ge 0.02$), achieving ECE $= 0.00072$.}
+\begin{minipage}[t]{0.48\textwidth}
+\centering
+\includegraphics[width=\textwidth]{../docs/figures/oof_reliability_model_eqmass.png}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.48\textwidth}
+\centering
+\includegraphics[width=\textwidth]{../docs/figures/oof_reliability_transformer_eqmass.png}
+\end{minipage}
+\caption{Equal-mass expected-count calibration ($K \cdot p_c$ vs.\ empirical count $n_c$, $K \cdot p_c \ge 0.02$) across 30 held-out OOF matches. \textbf{Left:} Calibrated 3-seed \texttt{BeliefGRU} ensemble (ECE $= 0.00072$). \textbf{Right:} Calibrated 1-seed \texttt{BeliefTransformer} (ECE $= 0.00459$), showing mild upper-decile overconfidence prior to ensembling.}
 \label{fig:cal}
-\end{figure}
+\end{figure*}
 
-Across all 30 matches (Table~\ref{tab:main}), \texttt{BeliefGRU} satisfies every gate criterion: $-0.6595$ nats overall ($[-0.6932, -0.6261]$, $p < 10^{-4}$) and $-1.7109$ nats in $0\text{--}15\text{ s}$ ($[-1.7688, -1.6486]$, $p < 10^{-4}$) over \texttt{EmpiricalPrior}. Shuffling observations across distinct rounds within the same $(\text{side}, \text{time})$ bin raises NLL by $+1.2483$ overall and $+2.3110$ in $0\text{--}15\text{ s}$. Zeroing teammates' yaw angles yields virtually identical dynamic accuracy ($3.1386 \to 3.1278$ in $0\text{--}15\text{ s}$), confirming gains do not stem from indirect footstep-driven ally head turns. Validation temperature scaling ($T \in [1.018, 1.066]$) reduces equal-mass expected-count ECE from 0.00324 to 0.00072 ($q > 0.05$ ECE: 0.00232; Fig.~\ref{fig:cal}). Fig.~\ref{fig:heatmap} visualizes belief evolution around active mid-round smokes. As a behavioral sanity check on legal features, a GRU behavioral-cloning baseline trained on 852 rounds reaches 0.1225 held-out loss across 266 test rounds (movement MSE 0.0889, aim MSE 0.0470, fire BCE 0.1090).
+Across all 30 matches (Table~\ref{tab:main}), \texttt{BeliefGRU} satisfies every gate criterion: $-0.6595$ nats overall ($[-0.6932, -0.6261]$, $p < 10^{-4}$) and $-1.7109$ nats in $0\text{--}15\text{ s}$ ($[-1.7688, -1.6486]$, $p < 10^{-4}$) over \texttt{EmpiricalPrior}. Shuffling observations across distinct rounds within the same $(\text{side}, \text{time})$ bin raises NLL by $+1.2483$ overall ($4.9099 \pm 0.0006$) and $+2.3110$ in $0\text{--}15\text{ s}$ ($5.4496 \pm 0.0020$). Zeroing teammates' yaw angles yields virtually identical dynamic accuracy ($3.1386 \to 3.1278$ in $0\text{--}15\text{ s}$), confirming gains do not stem from indirect footstep-driven ally head turns. Validation temperature scaling ($T \in [1.018, 1.066]$) reduces equal-mass expected-count ECE from 0.00324 to 0.00072 ($q > 0.05$ ECE: 0.00232; Fig.~\ref{fig:cal}, left), slightly trading post-sighting sharpness ($3.1119 \to 3.1386$ in $0\text{--}15\text{ s}$) for well-calibrated probabilities.
+
+The causal \texttt{BeliefTransformer} ($T \in [1.041, 1.065]$) independently passes every \texttt{Gate.md} criterion as well ($-0.5930$ nats overall, $[-0.6277, -0.5603]$, $p < 10^{-4}$; $-1.6000$ nats in $0\text{--}15\text{ s}$, $[-1.6592, -1.5358]$, $p < 10^{-4}$; shuffle null $+1.2386$ overall and $+2.2436$ in $0\text{--}15\text{ s}$), demonstrating that dynamic belief tracking is not an artifact of recurrent gating. Head-to-head across matches, the 3-seed \texttt{BeliefGRU} beats the 1-seed \texttt{BeliefTransformer} on 30/30 matches overall ($-0.0665$ nats, 95\% CI $[-0.0738, -0.0594]$, $p < 10^{-4}$), 30/30 in $0\text{--}15\text{ s}$ ($-0.1047$ nats pooled), and 29/30 in \texttt{never\_seen}, while achieving $6.4\times$ lower count ECE (0.00072 vs.\ 0.00459; Fig.~\ref{fig:cal}) and training roughly $4\times$ faster on CPU. Fig.~\ref{fig:heatmap} visualizes belief evolution around active mid-round smokes. As a behavioral sanity check on legal features, a GRU behavioral-cloning baseline trained on 852 rounds reaches 0.1225 held-out loss across 266 test rounds (movement MSE 0.0889, aim MSE 0.0470, fire BCE 0.1090).
 
 \section{Limitations \& Conclusion}
-Key limitations include assuming lossless instantaneous teammate callouts, omitting direct audio channels, evaluating pro-only \texttt{de\_mirage} data (leaving ranked play and cross-game transfer to Valorant untested), and observing 2.11\% centroid-vs.-body visibility edge cases. Future work integrates calibrated belief heatmaps into downstream hierarchical macro commanders and asymmetric actor-critic RL.
+Key limitations include assuming lossless instantaneous teammate callouts, omitting direct audio channels, evaluating pro-only \texttt{de\_mirage} data (leaving ranked play and cross-game transfer to Valorant untested), observing 2.11\% centroid-vs.-body visibility edge cases, and comparing a 3-seed \texttt{BeliefGRU} ensemble against a single-seed \texttt{BeliefTransformer} due to $O(T^2)$ CPU attention cost over 1,536-tick windows. Future work integrates calibrated belief heatmaps into downstream hierarchical macro commanders and asymmetric actor-critic RL.
 
 \bibliographystyle{IEEEtran}
 \bibliography{references}

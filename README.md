@@ -21,15 +21,17 @@ Evaluated out-of-fold across **30 unique HLTV matches** (`patch 14141`, `789,331
 | Uniform (masked) | `4.7825` | `4.4907` | `5.1242` | `4.7230` | `0.02122` | `0.00128` | `0.01148` |
 | Navmesh Diffusion | `4.6557` | `4.2642` | `5.0459` | `4.6087` | `0.02116` | `0.00591` | `0.01665` |
 | Empirical Side×Time Prior | `4.3210` | `4.8318` | `4.5903` | `3.9818` | `0.02039` | `0.00199` | `0.00941` |
-| **`BeliefGRU` (3 seeds/fold, Cal.)** | **`3.6616`** | **`3.1386`** | **`4.1669`** | **`3.6533`** | **`0.01865`** | **`0.00072`** | **`0.00232`** |
+| **`BeliefGRU` (3 seeds/fold, Cal.)** | **`3.6616`** | `3.1386` | **`4.1669`** | **`3.6533`** | **`0.01865`** | **`0.00072`** | `0.00232` |
 | `BeliefGRU` (Ally Yaw Ablated) | `3.6882` | `3.1278` | `4.1984` | `3.6816` | `0.01870` | `0.00130` | `0.00197` |
-| `BeliefTransformer` (1 seed/fold) | *Running (`task-801`)* | *—* | *—* | *—* | *—* | *—* | *—* |
-| Shuffle Null (5 seeds) | `4.9099` | `5.4496` | — | `4.5541` | — | — | — |
+| `BeliefTransformer` (1 seed/fold, Cal.) | `3.7281` | `3.2433` | `4.2391` | `3.6947` | `0.01878` | `0.00459` | `0.00334` |
+| `BeliefTransformer` (Ally Yaw Ablated) | `3.7736` | `3.2361` | `4.3063` | `3.7431` | `0.01888` | `0.00681` | `0.00582` |
+| Shuffle Null (GRU 5 seeds / Transformer 5 seeds) | `4.9099` / `4.9667` | `5.4496` / `5.4869` | — | `4.5541` / `4.6392` | — | — | — |
 
-### `Gate.md` Verdict: **PASS**
-1. **Overall NLL vs. Empirical Prior:** **`-0.6595`** nats (`95% CI [-0.6932, -0.6261]`, `p = 0.0000`, 30-match cluster bootstrap) — **PASS**
-2. **Dynamic `0–15 s` NLL vs. Empirical Prior:** **`-1.7109`** nats (`95% CI [-1.7688, -1.6486]`, `p = 0.0000`) — **PASS**
-3. **Within-`(side, time)` Shuffle Null:** Raises NLL by **`+1.2483`** overall (`4.9099 ± 0.0006`) and **`+2.3110`** in `0–15 s` (`5.4496 ± 0.0020`) — **PASS**
+### `Gate.md` Verdict: **PASS** (Both `BeliefGRU` and `BeliefTransformer`)
+1. **Overall NLL vs. Empirical Prior:** `BeliefGRU` **`-0.6595`** nats (`95% CI [-0.6932, -0.6261]`, `p = 0.0000`); `BeliefTransformer` **`-0.5930`** nats (`[-0.6277, -0.5603]`, `p = 0.0000`) — **PASS**
+2. **Dynamic `0–15 s` NLL vs. Empirical Prior:** `BeliefGRU` **`-1.7109`** nats (`95% CI [-1.7688, -1.6486]`, `p = 0.0000`); `BeliefTransformer` **`-1.6000`** nats (`[-1.6592, -1.5358]`, `p = 0.0000`) — **PASS**
+3. **Within-`(side, time)` Shuffle Null:** `BeliefGRU` degrades **`+1.2483`** overall (`+2.3110` in `0–15 s`); `BeliefTransformer` degrades **`+1.2386`** overall (`+2.2436` in `0–15 s`) — **PASS**
+4. **Architecture Comparison:** `BeliefGRU` (3 seeds/fold) outperforms `BeliefTransformer` (1 seed/fold) on **`30/30`** matches overall (`-0.0665` nats, `95% CI [-0.0738, -0.0594]`) and **`30/30`** in `0–15 s` (`-0.1047` nats) with `6.4×` lower equal-mass count ECE (`0.00072` vs. `0.00459`).
 
 | Radar Heatmap Trajectory (Held-out OOF Round) | 30-Match Expected-Count Calibration |
 | :---: | :---: |

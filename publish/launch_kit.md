@@ -1,6 +1,6 @@
 # Launch, Recognition & Job-Outreach Kit
 
-*(Note: Fill `[LIVE_DEMO_URL]` after enabling GitHub Pages from `Settings -> Pages -> Deploy from branch: main / docs`, and `[TRANSFORMER_NLL]` once `outputs/transformer_30m_oof/oof_summary.json` finishes.)*
+*(Note: Fill `[LIVE_DEMO_URL]` after enabling GitHub Pages from `Settings -> Pages -> Deploy from branch: main / docs`.)*
 
 ---
 
@@ -25,9 +25,10 @@ Hi HN — I built a Rust + PyTorch pipeline that predicts calibrated spatial pro
 Interactive radar demo: `[LIVE_DEMO_URL]`  
 Repo & pre-registered `Gate.md`: https://github.com/raaajjjjj/cs2-hidden-enemy-belief
 
-Two things surprised me during evaluation:
+Three things stood out during evaluation:
 1. **The `never_seen` clock trap:** ~75% of unseen targets occur before first sighting, where a simple `(side, elapsed_time)` lookup table beats physical navmesh diffusion (`3.98` vs `4.61` NLL). Real dynamic belief tracking only shows up in the `0–15 s` post-sighting window—where the clock prior degrades to `4.83` NLL while a calibrated GRU drops to `3.14` (`-1.71` nats, 30-match cluster bootstrap `p < 1e-4`), and collapses to `5.45` under a same-`(side, time)` shuffle null.
 2. **Calibration under co-occupancy:** Pro players occupy the same cell in `24.1%` of frames, breaking the standard $1 - (1-p_c)^K$ independence formula. Switching to expected-count calibration ($K \cdot p_c$ vs. observed count $n_c$) in equal-mass bins (`K·p >= 0.02`) plus out-of-fold validation temperature scaling gave `0.00072` ECE.
+3. **Architecture check:** A 1-seed causal `BeliefTransformer` also passes every gate criterion (`3.2433` in `0–15 s`, `p < 1e-4`), while the 3-seed `BeliefGRU` beats it across all `30/30` matches (`-0.0665` overall, `6.4×` lower ECE) and trains `~4×` faster on CPU.
 
 Feedback on the visibility checks, calibration framing, or next-stage macro policy design is very welcome!
 
@@ -67,6 +68,6 @@ Interactive Mirage radar explorer + full code: https://github.com/raaajjjjj/cs2-
 >
 > I'm an ML Systems / Game AI engineer working on calibrated state estimation under partial observability. I recently built and pre-registered a Rust (BVH raycast + navmesh) and PyTorch belief model over 789K frames from 30 pro CS2 replays—catching a static-clock confound in `never_seen` positions and proving dynamic `0–15 s` tracking (`-1.71` nats over empirical priors, `p < 1e-4`) with a same-clock shuffle null and `0.00072` expected-count ECE.
 >
-> Interactive 30-second radar demo: `[LIVE_DEMO_URL]` | Code & `Gate.md`: https://github.com/raaajjjjj/cs2-hidden-enemy-belief
+> Interactive 30-second radar demo: `[LIVE_DEMO_URL]` | Code, `Gate.md` & IEEEtran paper (`paper/main.pdf`): https://github.com/raaajjjjj/cs2-hidden-enemy-belief
 >
 > I noticed [Team/Company]'s work on [specific project—e.g. Valorant anti-cheat / Waymo occupancy prediction / Embark RL simulation] and would love to connect or share notes if you're hiring for ML Systems / Applied Research roles.
