@@ -1,0 +1,14 @@
+[package]
+name = "cs2-etl"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+awpy.workspace = true
+bincode.workspace = true
+clap.workspace = true
+cs2-belief-core = { path = "../cs2-belief-core" }
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true

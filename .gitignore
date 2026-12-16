@@ -1,0 +1,13 @@
+target/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+data/
+outputs/
+*.dem
+*.part
+*.jsonl
+*.pkl
+*.tmp
+*.pt
