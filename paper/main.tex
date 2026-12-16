@@ -1,0 +1,76 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{amsmath,amssymb,booktabs,graphicx,hyperref}
+
+\title{Calibrated Belief-State Estimation Under Partial Observability in Counter-Strike 2}
+
+\author{
+  \IEEEauthorblockN{Raaajjjjj}
+  \IEEEauthorblockA{Independent Game AI Research \\
+  \url{https://github.com/raaajjjjj/cs2-hidden-enemy-belief}}
+}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Tactical first-person shooters are partially observable multi-agent games in which macro decisions depend on reasoning about unseen opponents across complex 3D map geometry. Before investing in full reinforcement learning simulators or multi-agent self-play, we isolate and test whether a sequence model restricted strictly to legal team-level observations can predict calibrated spatial probability distributions over hidden enemy positions from Counter-Strike 2 (CS2) replay files. We build a zero-leakage Rust ETL pipeline (combining Source 2 replay decoding, $\pm 45^\circ$ field-of-view checks, bounding-volume-hierarchy line-of-sight raycasting, smoke occlusion, flash-blindness filtering, and navmesh clustering) and evaluate models out-of-fold across 30 professional \texttt{de\_mirage} matches (789,331 frames at 8~Hz; 3,031,910 unseen-enemy targets). Crucially, we show that an unstratified comparison against navmesh diffusion overstates dynamic tracking because 74.9\% of targets are \texttt{never\_seen} early-round opponents well predicted by a static \texttt{side $\times$ elapsed\_time} clock prior (3.9818 NLL). Under a pre-registered 5-fold match-clustered gate, a calibrated 3-seed \texttt{BeliefGRU} ensemble beats the empirical clock prior both overall (3.6616 vs.\ 4.3210 NLL, $-0.6595$ nats, 95\% CI $[-0.6932, -0.6261]$) and in the dynamic $0\text{--}15\text{ s}$ recently-seen strata (3.1386 vs.\ 4.8318 NLL, $-1.7109$ nats, 95\% CI $[-1.7688, -1.6486]$), collapses under a same-(\texttt{side}, \texttt{time}) shuffle null ($+1.2483$ nats overall, $+2.3110$ in $0\text{--}15\text{ s}$), and achieves an expected-count ECE of 0.00072 after validation temperature scaling.
+\end{abstract}
+
+\section{Introduction}
+Imperfect-information games require agents to maintain a belief state $b_t(s) = P(s_t \mid o_{1:t})$ over hidden world state given legal observation history \cite{vinyals2019alphastar,berner2019dota}. In tactical shooters such as Counter-Strike 2 (CS2) and Valorant, a macro planner deciding whether to rotate, fake, or save relies on estimating where unseen opponents are positioned despite walls, smoke grenades, and flashbangs.
+
+Rather than constructing an end-to-end simulator and multi-agent RL loop upfront, we isolate the belief-estimation subproblem using CS2 \texttt{.dem} replay telemetry \cite{awpy2024}, where ground-truth opponent coordinates are recorded on every tick. Our contributions are:
+\begin{enumerate}
+  \item \textbf{Zero-leakage legal observation pipeline:} A parallel Rust ETL engine (\texttt{cs2-etl}) enforcing a type-level boundary between omniscient server truth and legal observations using BVH map raycasts, smoke-sphere intersection, and automated mutation-invariance tests.
+  \item \textbf{Exposing the static-clock confound:} Demonstrating that an empirical \texttt{side $\times$ elapsed\_time} prior accounts for most early-round \texttt{never\_seen} baseline gains, establishing the $0\text{--}15\text{ s}$ post-sighting window and a within-(\texttt{side}, \texttt{time}) shuffle null as the decisive test of dynamic belief tracking.
+  \item \textbf{Co-occupancy-safe calibration:} Replacing an independence-assuming occupancy formula with expected unseen enemy count calibration ($K \cdot p_c$ vs.\ observed count $n_c$) in equal-mass quantile bins, combined with out-of-fold validation temperature scaling \cite{guo2017calibration}.
+\end{enumerate}
+
+\section{Data, Legal Observation Boundary & Discretization}
+We filter the public HLTV CS2 dataset (\texttt{blanchon/opencs2\_dataset\_demo}, patch \texttt{14141}) \cite{opencs2_2026} to 30 unique \texttt{de\_mirage} matches ($\ge 16$ rounds each), subsampled at 8~Hz (\texttt{stride=8}, live non-knife rounds). Every frame produces two observer viewpoints (T and CT), yielding 1,280 round sequences and 789,331 valid frames.
+
+\subsection{Legal Observations and Audit Invariants}
+For an observing team at tick $t$, \texttt{LegalObservation} includes only living allies' kinematics/economy, causal \texttt{kill\_feed} entries ($k.\text{tick} \le t$), legal bomb status (unknown when carried by an unseen opponent), active smoke centers, and enemies passing $\pm 45^\circ$ horizontal FOV, BVH line-of-sight, smoke-sphere clearance ($r = 144$ units), and un-blinded observer checks. Hidden enemy health, money, and future events are stripped. Automated Rust tests verify byte-identical observations under unseen-enemy perturbations, and a full scan over 128,994 pilot frames confirms zero NaNs or invalid simplex sums while documenting 2.11\% centroid-vs.-body edge occlusion and 24.06\% multi-enemy cell co-occupancy.
+
+\subsection{Map Cells and Baselines}
+Greedy clustering along the \texttt{de\_mirage} navigation mesh (\texttt{radius=280} Hammer units) yields $C = 155$ connected cells with precomputed all-pairs Dijkstra distances. All predictors share the exact same inference-time visibility mask (\texttt{vis\_mult} $= 10^{-4}$ over observed cell centroids, renormalized):
+\begin{itemize}
+  \item \textbf{Uniform (masked):} Uniform probability over reachable non-visible cells.
+  \item \textbf{Navmesh Diffusion:} Gaussian kernel over graph shortest-path distance from each enemy's last-seen cell (or spawn at round start) scaled by elapsed time.
+  \item \textbf{Empirical Side $\times$ Time Prior:} Non-parametric training-fold cell frequencies conditioned strictly on $(\text{observer\_side}, \text{elapsed\_time\_bin})$ with Laplace smoothing ($\alpha = 0.5$).
+\end{itemize}
+
+\section{Models & Pre-Registered Evaluation Protocol}
+For $K$ legally known unseen alive enemies occupying cells $\mathcal{U}_t = \{c_1, \dots, c_K\}$, a model outputs $p \in \Delta^{C-1}$ trained to minimize mean cross-entropy $-\frac{1}{K}\sum_{k=1}^K \log p_{c_k}$. Our primary sequence model (\texttt{BeliefGRU}) encodes 140 global features and $155 \times 4$ cell-level channels (visibility mask, ally occupancy, visible enemy occupancy, exponentially decayed last-seen recency) through a 2-layer GRU ($H=128$) and a factored bilinear cell-scoring head. We also compare against a causal 2-layer Transformer (\texttt{BeliefTransformer}, $d_{\text{model}}=128$, 4 heads).
+
+Before inspecting 30-match test folds, we committed \texttt{Gate.md} requiring: (1) \texttt{BeliefGRU} beats the empirical prior overall with 95\% match-clustered bootstrap CI $< 0$; (2) same on $0\text{--}15\text{ s}$ strata pooled; and (3) a within-(\texttt{side}, \texttt{time}) shuffle null increases NLL by a nonzero margin. We use 5-fold match-grouped cross-validation (18 train / 6 val / 6 test matches per fold), fitting scalar temperature $T$ strictly on each fold's validation matches.
+
+\section{Results}
+
+\begin{table}[t]
+\centering
+\caption{30-Match 5-Fold Out-of-Fold Evaluation on \texttt{de\_mirage} (789,331 Frames)}
+\label{tab:main}
+\begin{tabular}{lccccc}
+\toprule
+Predictor & Overall NLL & 0--15\,s & never\_seen & Brier & ECE ($K\cdot p \ge 0.02$) \\
+\midrule
+Uniform (masked) & 4.7825 & 4.4907 & 4.7230 & 0.02122 & 0.00128 \\
+Navmesh Diffusion & 4.6557 & 4.2642 & 4.6087 & 0.02116 & 0.00591 \\
+Empirical Side$\times$Time Prior & 4.3210 & 4.8318 & 3.9818 & 0.02039 & 0.00199 \\
+BeliefGRU (3 seeds, Cal.) & \textbf{3.6616} & \textbf{3.1386} & \textbf{3.6533} & \textbf{0.01865} & \textbf{0.00072} \\
+BeliefGRU (Ally Yaw Abl.) & 3.6882 & 3.1278 & 3.6816 & 0.01870 & 0.00130 \\
+BeliefTransformer (1 seed) & \multicolumn{5}{c}{\textit{[PENDING 5-FOLD RUN]}} \\
+Shuffle Null (5 seeds) & 4.9099 & 5.4496 & 4.5541 & --- & --- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Across all 30 matches (Table~\ref{tab:main}), \texttt{BeliefGRU} satisfies every gate criterion: $-0.6595$ nats overall ($[-0.6932, -0.6261]$, $p < 10^{-4}$) and $-1.7109$ nats in $0\text{--}15\text{ s}$ ($[-1.7688, -1.6486]$, $p < 10^{-4}$) over \texttt{EmpiricalPrior}. Shuffling observations across distinct rounds within the same $(\text{side}, \text{time})$ bin raises NLL by $+1.2483$ overall and $+2.3110$ in $0\text{--}15\text{ s}$. Zeroing teammates' yaw angles yields virtually identical dynamic accuracy ($3.1386 \to 3.1278$ in $0\text{--}15\text{ s}$), confirming gains do not stem from indirect footstep-driven ally head turns. Validation temperature scaling ($T \in [1.018, 1.066]$) reduces equal-mass expected-count ECE from 0.00324 to 0.00072 ($q > 0.05$ ECE: 0.00232).
+
+\section{Limitations & Conclusion}
+Key limitations include assuming lossless instantaneous teammate callouts, omitting direct audio channels, evaluating pro-only \texttt{de\_mirage} data (leaving ranked play and cross-game transfer to Valorant untested), and observing 2.11\% centroid-vs.-body visibility edge cases. Future work integrates calibrated belief heatmaps into downstream hierarchical macro commanders and asymmetric actor-critic RL.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+\end{document}

@@ -97,7 +97,7 @@ class BeliefTransformer(nn.Module):
         d_model: int = 128,
         nhead: int = 4,
         num_layers: int = 2,
-        max_seq_len: int = 1024,
+        max_seq_len: int = 1536,
         dropout: float = 0.15,
     ):
         super().__init__()
@@ -128,7 +128,7 @@ class BeliefTransformer(nn.Module):
         causal_mask = torch.triu(
             torch.ones((t_len, t_len), device=x.device, dtype=torch.bool), diagonal=1
         )
-        h = self.encoder(x, mask=causal_mask)
+        h = self.encoder(x, mask=causal_mask, is_causal=True)
         return self.head.forward_logits(h, cell_feats)
 
     def forward(self, global_feats: torch.Tensor, cell_feats: torch.Tensor) -> torch.Tensor:

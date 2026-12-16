@@ -412,6 +412,14 @@ def main() -> None:
         "bootstrap_0_15s_vs_diffusion": vars(boot_015_diff),
         "per_match_model": per_match_model,
     }
+    np.savez_compressed(
+        args.out_dir / "oof_frame_nlls.npz",
+        matches=np.asarray(all_matches),
+        cal_frame_nlls=cal_frame_nlls,
+        cal_015_frames=cal_015_frames,
+        prior_frame_nlls=prior_frame_nlls,
+        prior_015_frames=prior_015_frames,
+    )
     (args.out_dir / "oof_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print("\n=== 5-FOLD OOF GATE SUMMARY ===", flush=True)
     print(json.dumps({k: v for k, v in summary.items() if k != "per_match_model"}, indent=2), flush=True)
