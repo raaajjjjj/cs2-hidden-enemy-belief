@@ -284,14 +284,15 @@ def evaluate_predictions(
     n_bins: int = 10,
     min_expected_count: float = 0.02,
 ) -> dict:
-    """Evaluate NLL (primary, overall & stratified) and equal-mass expected-count calibration."""
+    """Evaluate NLL (primary, overall & stratified), Brier, and equal-mass / q>0.05 calibration."""
     n_frames = len(unseen_cells_per_frame)
     frame_nlls = np.full(n_frames, np.nan, dtype=np.float64)
+    frame_briers = np.full(n_frames, np.nan, dtype=np.float64)
 
     all_pred_counts: list[np.ndarray] = []
     all_obs_counts: list[np.ndarray] = []
-    all_draw_probs: list[np.ndarray] = []
-    all_draw_obs: list[np.ndarray] = []
+    all_occ_q: list[np.ndarray] = []
+    all_occ_y: list[np.ndarray] = []
 
     strat_nlls: dict[str, list[float]] = {b: [] for b in TIME_BUCKETS}
     dyn_0_15_nlls: list[float] = []
@@ -319,10 +320,15 @@ def evaluate_predictions(
         for c in cells:
             obs_counts[c] += 1.0
 
-        all_pred_counts.append((k * p).astype(np.float32, copy=False))
+        p32 = np.clip(p, 0.0, 1.0).astype(np.float32, copy=False)
+        q_occ = (1.0 - np.power(1.0 - p32, k)).astype(np.float32, copy=False)
+        y_occ = (obs_counts > 0).astype(np.float32, copy=False)
+        frame_briers[i] = float(np.mean((q_occ - y_occ) ** 2))
+
+        all_pred_counts.append((k * p32).astype(np.float32, copy=False))
         all_obs_counts.append(obs_counts)
-        all_draw_probs.append(p.astype(np.float32, copy=False))
-        all_draw_obs.append((obs_counts / float(k)).astype(np.float32, copy=False))
+        all_occ_q.append(q_occ)
+        all_occ_y.append(y_occ)
 
         for cell_idx, dt in zip(cells, dts):
             bucket = bucket_time_since_seen(dt)
@@ -346,19 +352,19 @@ def evaluate_predictions(
         )
         del pred_cnt, obs_cnt, nt_mask
 
-        draw_p = np.concatenate(all_draw_probs).astype(np.float32, copy=False)
-        draw_o = np.concatenate(all_draw_obs).astype(np.float32, copy=False)
-        del all_draw_probs, all_draw_obs
-        draw_nt_mask = draw_p >= 0.005
-        draw_nontrivial = (
-            compute_equal_mass_calibration_bins(draw_p[draw_nt_mask], draw_o[draw_nt_mask], n_bins=n_bins)
-            if np.any(draw_nt_mask)
+        occ_q = np.concatenate(all_occ_q).astype(np.float32, copy=False)
+        occ_y = np.concatenate(all_occ_y).astype(np.float32, copy=False)
+        del all_occ_q, all_occ_y
+        q_gt_005_mask = occ_q > 0.05
+        q_gt_005_bins = (
+            compute_equal_mass_calibration_bins(occ_q[q_gt_005_mask], occ_y[q_gt_005_mask], n_bins=n_bins)
+            if np.any(q_gt_005_mask)
             else compute_equal_mass_calibration_bins(np.array([0.0]), np.array([0.0]), n_bins=1)
         )
-        del draw_p, draw_o, draw_nt_mask
+        del occ_q, occ_y, q_gt_005_mask
     else:
         empty = compute_equal_mass_calibration_bins(np.array([0.0]), np.array([0.0]), n_bins=1)
-        eq_all = eq_nontrivial = draw_nontrivial = empty
+        eq_all = eq_nontrivial = q_gt_005_bins = empty
 
     stratified_summary = {
         b: {
@@ -375,11 +381,12 @@ def evaluate_predictions(
     return {
         "n_frames": int(np.sum(~np.isnan(frame_nlls))),
         "nll": float(np.nanmean(frame_nlls)),
+        "brier": float(np.nanmean(frame_briers)),
         "ece_equal_mass_all_counts": eq_all.ece,
         "ece_nontrivial_counts": eq_nontrivial.ece,
-        "ece_nontrivial_draw": draw_nontrivial.ece,
+        "ece_q_gt_005": q_gt_005_bins.ece,
         "nontrivial_count_bins": eq_nontrivial,
-        "nontrivial_draw_bins": draw_nontrivial,
+        "q_gt_005_bins": q_gt_005_bins,
         "frame_nlls": frame_nlls,
         "stratified_by_time_since_seen": stratified_summary,
         "silent_nll": float(np.mean(silent_nlls)) if silent_nlls else float("nan"),

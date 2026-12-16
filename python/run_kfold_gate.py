@@ -1,15 +1,15 @@
-"""5-fold match-grouped OOF training, calibration, shuffle null, and Go/No-Go gate evaluation."""
+"""5-fold match-grouped OOF training, 3-seed ensembling, calibration, shuffle null, and Go/No-Go gate evaluation."""
 
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 from pathlib import Path
 from typing import Sequence
 
 import numpy as np
 import torch
-from torch.utils.data import DataLoader
 
 from cs2_belief.dataset import (
     BeliefSequenceDataset,
@@ -21,7 +21,6 @@ from cs2_belief.dataset import (
 from cs2_belief.metrics import (
     apply_temperature_to_logits,
     apply_visibility_mask,
-    elapsed_time_bin,
     evaluate_per_match,
     evaluate_predictions,
     fit_temperature_on_logits,
@@ -54,15 +53,13 @@ def make_match_folds(
     return folds
 
 
-def _sort_by_length_batches(sequences: Sequence[RoundSequence], batch_size: int, rng: np.random.Generator) -> list[list[RoundSequence]]:
-    """Group sequences of similar round duration together to minimize padding overhead on CPU."""
-    ordered = sorted(sequences, key=lambda s: s.global_feats.shape[0])
-    batches = [list(ordered[i : i + batch_size]) for i in range(0, len(ordered), batch_size)]
-    idx_perm = rng.permutation(len(batches))
-    return [batches[i] for i in idx_perm]
+def _build_model(arch: str, global_dim: int, num_cells: int, hidden_dim: int) -> torch.nn.Module:
+    if arch == "gru":
+        return BeliefGRU(global_dim=global_dim, num_cells=num_cells, hidden_dim=hidden_dim)
+    return BeliefTransformer(global_dim=global_dim, num_cells=num_cells, d_model=hidden_dim)
 
 
-def _train_single_fold(
+def _train_or_resume_seed_fold(
     train_seqs: Sequence[RoundSequence],
     val_seqs: Sequence[RoundSequence],
     num_cells: int,
@@ -73,74 +70,86 @@ def _train_single_fold(
     lr: float,
     patience: int,
     seed: int,
+    ckpt_path: Path,
+    legacy_ckpt_path: Path | None,
+    resume: bool,
     device: torch.device,
 ) -> tuple[torch.nn.Module, float]:
-    torch.manual_seed(seed)
-    rng = np.random.default_rng(seed)
     global_dim = train_seqs[0].global_feats.shape[1]
+    model = _build_model(arch, global_dim=global_dim, num_cells=num_cells, hidden_dim=hidden_dim).to(device)
 
-    if arch == "gru":
-        model = BeliefGRU(global_dim=global_dim, num_cells=num_cells, hidden_dim=hidden_dim)
+    load_path = None
+    if resume:
+        if ckpt_path.exists():
+            load_path = ckpt_path
+        elif legacy_ckpt_path is not None and legacy_ckpt_path.exists():
+            load_path = legacy_ckpt_path
+
+    if load_path is not None:
+        print(f"  [resume] Loading checkpoint {load_path.name}", flush=True)
+        model.load_state_dict(torch.load(load_path, map_location=device))
     else:
-        model = BeliefTransformer(global_dim=global_dim, num_cells=num_cells, d_model=hidden_dim)
-    model.to(device)
+        torch.manual_seed(seed)
+        rng = np.random.default_rng(seed)
+        opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=5e-4)
+        best_val_nll = float("inf")
+        best_state = None
+        no_improve = 0
 
-    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=5e-4)
-    best_val_nll = float("inf")
-    best_state = None
-    no_improve = 0
-
-    train_items_by_len = sorted(
-        list(BeliefSequenceDataset(train_seqs, num_cells=num_cells)),
-        key=lambda d: d["global_feats"].shape[0],
-    )
-    static_batches = [
-        collate_round_sequences(train_items_by_len[i : i + batch_size])
-        for i in range(0, len(train_items_by_len), batch_size)
-    ]
-
-    for epoch in range(1, epochs + 1):
-        model.train()
-        order = rng.permutation(len(static_batches))
-        total_loss = 0.0
-        for b_idx in order:
-            batch = static_batches[b_idx]
-            opt.zero_grad()
-            log_probs = model(
-                batch["global_feats"].to(device),
-                batch["cell_feats"].to(device),
-            )
-            loss = belief_cross_entropy_loss(
-                log_probs,
-                batch["target_dist"].to(device),
-                batch["valid_mask"].to(device),
-            )
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            opt.step()
-            total_loss += float(loss.item())
-
-        val_probs = predict_belief_sequences(model, val_seqs, num_cells=num_cells, device=device, batch_size=batch_size)
-        val_cells = [c for s in val_seqs for c in s.unseen_cells]
-        val_dts = [d for s in val_seqs for d in s.unseen_dts]
-        val_nll = evaluate_predictions(val_probs, val_cells, val_dts)["nll"]
-        print(
-            f"  Epoch {epoch:02d}/{epochs:02d} | train_loss={total_loss / max(len(static_batches), 1):.4f} | val_nll={val_nll:.4f}",
-            flush=True,
+        train_items_by_len = sorted(
+            list(BeliefSequenceDataset(train_seqs, num_cells=num_cells)),
+            key=lambda d: d["global_feats"].shape[0],
         )
-        if val_nll < best_val_nll - 1e-4:
-            best_val_nll = val_nll
-            best_state = {k: v.cpu().clone() for k, v in model.state_dict().items()}
-            no_improve = 0
-        else:
-            no_improve += 1
-            if no_improve >= patience:
-                print(f"  Early stop at epoch {epoch:02d} (best val_nll={best_val_nll:.4f})", flush=True)
-                break
+        static_batches = [
+            collate_round_sequences(train_items_by_len[i : i + batch_size])
+            for i in range(0, len(train_items_by_len), batch_size)
+        ]
 
-    if best_state is not None:
-        model.load_state_dict(best_state)
-        model.to(device)
+        for epoch in range(1, epochs + 1):
+            model.train()
+            order = rng.permutation(len(static_batches))
+            total_loss = 0.0
+            for b_idx in order:
+                batch = static_batches[b_idx]
+                opt.zero_grad()
+                log_probs = model(
+                    batch["global_feats"].to(device),
+                    batch["cell_feats"].to(device),
+                )
+                loss = belief_cross_entropy_loss(
+                    log_probs,
+                    batch["target_dist"].to(device),
+                    batch["valid_mask"].to(device),
+                )
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                opt.step()
+                total_loss += float(loss.item())
+
+            val_probs = predict_belief_sequences(
+                model, val_seqs, num_cells=num_cells, device=device, batch_size=batch_size
+            )
+            val_cells = [c for s in val_seqs for c in s.unseen_cells]
+            val_dts = [d for s in val_seqs for d in s.unseen_dts]
+            val_nll = evaluate_predictions(val_probs, val_cells, val_dts)["nll"]
+            print(
+                f"  Epoch {epoch:02d}/{epochs:02d} | train_loss={total_loss / max(len(static_batches), 1):.4f} | val_nll={val_nll:.4f}",
+                flush=True,
+            )
+            if val_nll < best_val_nll - 1e-4:
+                best_val_nll = val_nll
+                best_state = {k: v.cpu().clone() for k, v in model.state_dict().items()}
+                no_improve = 0
+            else:
+                no_improve += 1
+                if no_improve >= patience:
+                    print(f"  Early stop at epoch {epoch:02d} (best val_nll={best_val_nll:.4f})", flush=True)
+                    break
+
+        if best_state is not None:
+            model.load_state_dict(best_state)
+            model.to(device)
+        torch.save(model.state_dict(), ckpt_path)
 
     val_logits = predict_belief_sequences(
         model, val_seqs, num_cells=num_cells, device=device, batch_size=batch_size, return_logits=True
@@ -173,12 +182,14 @@ def main() -> None:
     parser.add_argument("--cache-path", type=Path, default=None)
     parser.add_argument("--arch", choices=["gru", "transformer"], default="gru")
     parser.add_argument("--n-folds", type=int, default=5)
-    parser.add_argument("--epochs", type=int, default=20)
+    parser.add_argument("--n-seeds", type=int, default=3)
+    parser.add_argument("--epochs", type=int, default=16)
     parser.add_argument("--patience", type=int, default=4)
-    parser.add_argument("--batch-size", type=int, default=24)
+    parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--hidden-dim", type=int, default=128)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -192,7 +203,11 @@ def main() -> None:
     )
 
     folds = make_match_folds(sequences, n_folds=args.n_folds, seed=args.seed)
-    print(f"Loaded {len(sequences)} rounds across {sum(len(f) for f in folds)} matches ({args.n_folds} folds).", flush=True)
+    print(
+        f"Loaded {len(sequences)} rounds across {sum(len(f) for f in folds)} matches "
+        f"({args.n_folds} folds, {args.n_seeds} seeds/fold).",
+        flush=True,
+    )
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -202,7 +217,7 @@ def main() -> None:
     oof_cal_logits: list[np.ndarray] = []
     oof_abl_probs: list[np.ndarray] = []
     oof_prior_probs: list[np.ndarray] = []
-    fold_temps: list[float] = []
+    fold_temps: list[list[float]] = []
 
     for f_idx in range(args.n_folds):
         test_ids = set(folds[f_idx])
@@ -212,50 +227,73 @@ def main() -> None:
         train_seqs = [s for s in sequences if s.match_id in train_ids]
         val_seqs = [s for s in sequences if s.match_id in val_ids]
         test_seqs = [s for s in sequences if s.match_id in test_ids]
+        test_vis = np.concatenate([s.cell_feats[:, :, 0] for s in test_seqs], axis=0)
+        abl_seqs = ablate_ally_angles_sequences(test_seqs)
 
         print(
             f"\n--- Fold {f_idx + 1}/{args.n_folds} "
             f"(train_matches={len(train_ids)}, val_matches={len(val_ids)}, test_matches={len(test_ids)}) ---",
             flush=True,
         )
-        model, temp = _train_single_fold(
-            train_seqs=train_seqs,
-            val_seqs=val_seqs,
-            num_cells=num_cells,
-            arch=args.arch,
-            hidden_dim=args.hidden_dim,
-            epochs=args.epochs,
-            batch_size=args.batch_size,
-            lr=args.lr,
-            patience=args.patience,
-            seed=args.seed + f_idx,
-            device=device,
-        )
-        fold_temps.append(temp)
-        torch.save(model.state_dict(), args.out_dir / f"fold{f_idx}_{args.arch}_best.pt")
-        print(f"  Fold {f_idx + 1} val temperature T={temp:.3f}", flush=True)
 
-        test_vis = np.concatenate([s.cell_feats[:, :, 0] for s in test_seqs], axis=0)
-        test_logits = predict_belief_sequences(
-            model, test_seqs, num_cells=num_cells, device=device, batch_size=args.batch_size, return_logits=True
-        )
-        oof_raw_probs.append(apply_temperature_to_logits(test_logits, 1.0, test_vis))
-        oof_cal_probs.append(apply_temperature_to_logits(test_logits, temp, test_vis))
-        # Store temperature-scaled logits for cross-fold shuffle null consistency.
-        oof_cal_logits.append(test_logits / max(temp, 1e-3))
+        seed_raw_list: list[np.ndarray] = []
+        seed_cal_list: list[np.ndarray] = []
+        seed_abl_list: list[np.ndarray] = []
+        seed_temps: list[float] = []
 
-        abl_seqs = ablate_ally_angles_sequences(test_seqs)
-        abl_logits = predict_belief_sequences(
-            model, abl_seqs, num_cells=num_cells, device=device, batch_size=args.batch_size, return_logits=True
-        )
-        oof_abl_probs.append(apply_temperature_to_logits(abl_logits, temp, test_vis))
+        for s_idx in range(args.n_seeds):
+            run_seed = args.seed + s_idx * 100 + f_idx
+            ckpt_path = args.out_dir / f"fold{f_idx}_seed{s_idx}_{args.arch}_best.pt"
+            legacy_ckpt = (args.out_dir / f"fold{f_idx}_{args.arch}_best.pt") if s_idx == 0 else None
+            print(f" [Seed {s_idx + 1}/{args.n_seeds} | seed={run_seed}]", flush=True)
+            model, temp = _train_or_resume_seed_fold(
+                train_seqs=train_seqs,
+                val_seqs=val_seqs,
+                num_cells=num_cells,
+                arch=args.arch,
+                hidden_dim=args.hidden_dim,
+                epochs=args.epochs,
+                batch_size=args.batch_size,
+                lr=args.lr,
+                patience=args.patience,
+                seed=run_seed,
+                ckpt_path=ckpt_path,
+                legacy_ckpt_path=legacy_ckpt,
+                resume=args.resume,
+                device=device,
+            )
+            seed_temps.append(round(temp, 4))
+            print(f"  Fold {f_idx + 1} seed {s_idx + 1} val temperature T={temp:.3f}", flush=True)
+
+            test_logits = predict_belief_sequences(
+                model, test_seqs, num_cells=num_cells, device=device, batch_size=args.batch_size, return_logits=True
+            )
+            seed_raw_list.append(apply_temperature_to_logits(test_logits, 1.0, test_vis))
+            seed_cal_list.append(apply_temperature_to_logits(test_logits, temp, test_vis))
+
+            abl_logits = predict_belief_sequences(
+                model, abl_seqs, num_cells=num_cells, device=device, batch_size=args.batch_size, return_logits=True
+            )
+            seed_abl_list.append(apply_temperature_to_logits(abl_logits, temp, test_vis))
+            del model
+            gc.collect()
+
+        fold_temps.append(seed_temps)
+        mean_raw = np.mean(seed_raw_list, axis=0).astype(np.float32)
+        mean_cal = np.mean(seed_cal_list, axis=0).astype(np.float32)
+        mean_abl = np.mean(seed_abl_list, axis=0).astype(np.float32)
+
+        oof_raw_probs.append(mean_raw)
+        oof_cal_probs.append(mean_cal)
+        # Log-probabilities of ensemble serve cleanly as unmasked logits for shuffle null.
+        oof_cal_logits.append(np.log(np.clip(mean_cal, 1e-8, 1.0)).astype(np.float32))
+        oof_abl_probs.append(mean_abl)
 
         prior = EmpiricalSideTimePrior(num_cells=num_cells).fit(train_seqs + val_seqs)
         oof_prior_probs.append(prior.predict_sequences(test_seqs))
         oof_seqs.extend(test_seqs)
 
-    import gc
-    from evaluate import run_shuffle_null, _summarize_eval
+    from evaluate import _summarize_eval, run_shuffle_null
 
     all_cells = [c for s in oof_seqs for c in s.unseen_cells]
     all_dts = [d for s in oof_seqs for d in s.unseen_dts]
@@ -285,7 +323,7 @@ def main() -> None:
     prior_015_frames = _frame_0_15s_nll(all_prior, all_cells, all_dts)
     plot_reliability_diagram(
         p_res["nontrivial_count_bins"],
-        "5-Fold OOF Empirical Prior Calibration",
+        "5-Fold OOF Empirical Prior Equal-Mass Calibration",
         args.out_dir / "oof_reliability_empprior.png",
     )
     del all_prior, p_res
@@ -313,8 +351,15 @@ def main() -> None:
     cal_015_frames = _frame_0_15s_nll(all_cal, all_cells, all_dts)
     plot_reliability_diagram(
         cal_res["nontrivial_count_bins"],
-        f"5-Fold OOF Belief Model Calibration ({args.arch.upper()})",
-        args.out_dir / "oof_reliability_model.png",
+        f"5-Fold OOF Belief Model Equal-Mass Calibration ({args.arch.upper()}, {args.n_seeds} seeds/fold)",
+        args.out_dir / "oof_reliability_model_eqmass.png",
+    )
+    plot_reliability_diagram(
+        cal_res["q_gt_005_bins"],
+        f"5-Fold OOF Belief Model Calibration (q > 0.05, {args.arch.upper()})",
+        args.out_dir / "oof_reliability_model_q005.png",
+        xlabel="Predicted occupancy probability q_c (> 0.05)",
+        ylabel="Empirical occupancy frequency",
     )
     per_match_model = evaluate_per_match(all_matches, all_cal, all_cells, all_dts)
     del all_cal, cal_res, all_vis
@@ -332,17 +377,28 @@ def main() -> None:
     boot_015_diff = paired_match_bootstrap(all_matches, cal_015_frames, diff_015_frames, n_boot=2000, seed=args.seed)
 
     n_matches = len(set(all_matches))
-    gate_pass = (
-        n_matches >= 10
-        and boot_overall_prior.ci_high < 0.0
-        and boot_015_prior.ci_high < 0.0
-    )
+    pass_1 = n_matches >= 10 and boot_overall_prior.ci_high < 0.0
+    pass_2 = n_matches >= 10 and boot_015_prior.ci_high < 0.0
+    pass_3 = shuffle_res["nll_mean"] > cal_summary["nll"] and shuffle_res["nll_0_15s_mean"] > cal_summary["strata"]["0-15s"]["nll"]
+
+    if pass_1 and pass_2 and pass_3:
+        verdict = "PASS"
+    elif pass_1:
+        verdict = "STATIC PRIOR ONLY"
+    else:
+        verdict = "FAIL - STOP"
 
     summary = {
         "n_matches": n_matches,
         "n_folds": args.n_folds,
-        "fold_temperatures": [round(t, 4) for t in fold_temps],
-        "gate_pass": gate_pass,
+        "n_seeds_per_fold": args.n_seeds,
+        "fold_temperatures": fold_temps,
+        "gate_criteria": {
+            "pass_1_overall_vs_prior": pass_1,
+            "pass_2_dynamic_0_15s_vs_prior": pass_2,
+            "pass_3_shuffle_null_nonzero": pass_3,
+            "verdict": verdict,
+        },
         "uniform": u_summary,
         "diffusion": d_summary,
         "empirical_prior": p_summary,
@@ -357,7 +413,7 @@ def main() -> None:
         "per_match_model": per_match_model,
     }
     (args.out_dir / "oof_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    print("\n=== 5-FOLD OOF SUMMARY ===", flush=True)
+    print("\n=== 5-FOLD OOF GATE SUMMARY ===", flush=True)
     print(json.dumps({k: v for k, v in summary.items() if k != "per_match_model"}, indent=2), flush=True)
 
 

@@ -115,9 +115,10 @@ def _summarize_eval(res: dict) -> dict:
     return {
         "n_frames": res["n_frames"],
         "nll": round(res["nll"], 4),
+        "brier": round(res["brier"], 5),
         "ece_equal_mass_all_counts": round(res["ece_equal_mass_all_counts"], 5),
         "ece_nontrivial_counts": round(res["ece_nontrivial_counts"], 5),
-        "ece_nontrivial_draw": round(res["ece_nontrivial_draw"], 5),
+        "ece_q_gt_005": round(res["ece_q_gt_005"], 5),
         "silent_nll": None if np.isnan(res["silent_nll"]) else round(res["silent_nll"], 4),
         "active_nll": None if np.isnan(res["active_nll"]) else round(res["active_nll"], 4),
         "strata": strata,
