@@ -396,6 +396,100 @@ def evaluate_predictions(
     }
 
 
+def summarize_evaluation(res: dict) -> dict:
+    """Extract compact JSON-serializable metric summary from `evaluate_predictions` output."""
+    strata = {
+        k: {"count": v["count"], "nll": None if np.isnan(v["nll"]) else round(v["nll"], 4)}
+        for k, v in res["stratified_by_time_since_seen"].items()
+    }
+    return {
+        "n_frames": res["n_frames"],
+        "nll": round(res["nll"], 4),
+        "brier": round(res["brier"], 5),
+        "ece_equal_mass_all_counts": round(res["ece_equal_mass_all_counts"], 5),
+        "ece_nontrivial_counts": round(res["ece_nontrivial_counts"], 5),
+        "ece_q_gt_005": round(res["ece_q_gt_005"], 5),
+        "silent_nll": None if np.isnan(res["silent_nll"]) else round(res["silent_nll"], 4),
+        "active_nll": None if np.isnan(res["active_nll"]) else round(res["active_nll"], 4),
+        "strata": strata,
+    }
+
+
+def run_shuffle_null(
+    test_seqs: Sequence,
+    test_logits: np.ndarray,
+    temperature: float,
+    n_seeds: int = 5,
+    base_seed: int = 100,
+) -> dict[str, float]:
+    """Shuffle observation-derived logits across distinct rounds within the same (side, elapsed_time_bin),
+    while applying the target frame's true `visible_cell_mask`."""
+    frame_seq_idx = []
+    frame_side = []
+    frame_tbin = []
+    frame_vis = []
+    for s_idx, s in enumerate(test_seqs):
+        for t in range(s.global_feats.shape[0]):
+            frame_seq_idx.append(s_idx)
+            frame_side.append(s.observer_side)
+            frame_tbin.append(elapsed_time_bin(float(s.round_elapsed_secs[t])))
+            frame_vis.append(s.cell_feats[t, :, 0])
+
+    frame_seq_idx_arr = np.asarray(frame_seq_idx)
+    frame_vis_arr = np.stack(frame_vis, axis=0)
+    buckets: dict[tuple[str, int], np.ndarray] = {}
+    for i, (side, tb) in enumerate(zip(frame_side, frame_tbin)):
+        buckets.setdefault((side, tb), []).append(i)
+    buckets = {k: np.asarray(v) for k, v in buckets.items()}
+
+    test_cells = [c for s in test_seqs for c in s.unseen_cells]
+    test_dts = [d for s in test_seqs for d in s.unseen_dts]
+
+    overall_nlls, s015_nlls, s_never_nlls = [], [], []
+    for seed_offset in range(n_seeds):
+        rng = np.random.default_rng(base_seed + seed_offset)
+        shuffled_logits = np.empty_like(test_logits)
+        for indices in buckets.values():
+            if len(indices) == 1:
+                shuffled_logits[indices[0]] = test_logits[indices[0]]
+                continue
+            perm = rng.permutation(indices)
+            for k, orig_i in enumerate(indices):
+                cand = perm[k]
+                if frame_seq_idx_arr[cand] == frame_seq_idx_arr[orig_i]:
+                    others = indices[frame_seq_idx_arr[indices] != frame_seq_idx_arr[orig_i]]
+                    if len(others) > 0:
+                        cand = int(rng.choice(others))
+                shuffled_logits[orig_i] = test_logits[cand]
+
+        probs = apply_temperature_to_logits(shuffled_logits, temperature, frame_vis_arr)
+        frame_nlls = []
+        s015 = []
+        snev = []
+        for i, (cells, dts) in enumerate(zip(test_cells, test_dts)):
+            if not cells:
+                continue
+            vals = [-float(np.log(np.clip(probs[i, c], 1e-6, 1.0))) for c in cells]
+            frame_nlls.append(float(np.mean(vals)))
+            for v, dt in zip(vals, dts):
+                if dt is None or np.isnan(dt):
+                    snev.append(v)
+                elif dt < 15.0:
+                    s015.append(v)
+        overall_nlls.append(float(np.mean(frame_nlls)))
+        s015_nlls.append(float(np.mean(s015)))
+        s_never_nlls.append(float(np.mean(snev)))
+
+    return {
+        "n_seeds": n_seeds,
+        "nll_mean": float(np.mean(overall_nlls)),
+        "nll_std": float(np.std(overall_nlls)),
+        "nll_0_15s_mean": float(np.mean(s015_nlls)),
+        "nll_0_15s_std": float(np.std(s015_nlls)),
+        "nll_never_seen_mean": float(np.mean(s_never_nlls)),
+    }
+
+
 def evaluate_per_match(
     match_ids: Sequence[str],
     probs_matrix: np.ndarray,

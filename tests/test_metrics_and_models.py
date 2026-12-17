@@ -19,6 +19,8 @@ from cs2_belief.metrics import (
     evaluate_predictions,
     fit_temperature_on_logits,
     paired_match_bootstrap,
+    run_shuffle_null,
+    summarize_evaluation,
 )
 from cs2_belief.models import (
     BeliefGRU,
@@ -109,6 +111,10 @@ def test_models_prior_calibration_and_ablation(tmp_path: Path):
         assert res["n_frames"] == t_len
         assert res["stratified_by_time_since_seen"]["0-15s"]["count"] == t_len
         assert res["stratified_by_time_since_seen"]["never_seen"]["count"] == t_len
+        summary = summarize_evaluation(res)
+        assert summary["n_frames"] == t_len
+        shuf = run_shuffle_null(seqs[:2], np.concatenate([logits[0], logits[1]], axis=0), temp, n_seeds=2)
+        assert np.isfinite(shuf["nll_mean"]) and np.isfinite(shuf["nll_0_15s_mean"])
 
     ablated = ablate_ally_angles_sequences(seqs[:1])
     assert np.allclose(ablated[0].global_feats[:, 15 + 6], 0.0)

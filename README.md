@@ -62,8 +62,8 @@ Evaluated out-of-fold across **30 unique HLTV matches** (`patch 14141`, `789,331
 │   ├── slice1_final_report.md   # Full 30-match technical report, claims table & negative results
 │   └── figures/                 # Calibration diagrams, static trajectory & animated GIF
 ├── spaces/                      # Ready-to-deploy Streamlit Hugging Face Space
-├── paper/                       # IEEEtran LaTeX paper draft + bibliography
-└── publish/                     # Engineering blog post, Show HN, X/LinkedIn & outreach kit
+├── tests/                       # Split, causal-mask, calibration & shuffle-null unit tests
+└── paper/                       # IEEEtran LaTeX source & compiled paper (main.pdf)
 ```
 
 ---

@@ -13,6 +13,8 @@ from cs2_belief.metrics import (
     expected_calibration_error,
     fit_temperature_on_logits,
     paired_match_bootstrap,
+    run_shuffle_null,
+    summarize_evaluation,
 )
 
 __all__ = [
@@ -28,4 +30,6 @@ __all__ = [
     "expected_calibration_error",
     "fit_temperature_on_logits",
     "paired_match_bootstrap",
+    "run_shuffle_null",
+    "summarize_evaluation",
 ]

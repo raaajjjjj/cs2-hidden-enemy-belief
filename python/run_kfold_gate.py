@@ -25,6 +25,8 @@ from cs2_belief.metrics import (
     evaluate_predictions,
     fit_temperature_on_logits,
     paired_match_bootstrap,
+    run_shuffle_null,
+    summarize_evaluation,
 )
 from cs2_belief.models import (
     BeliefGRU,
@@ -293,8 +295,6 @@ def main() -> None:
         oof_prior_probs.append(prior.predict_sequences(test_seqs))
         oof_seqs.extend(test_seqs)
 
-    from evaluate import _summarize_eval, run_shuffle_null
-
     all_cells = [c for s in oof_seqs for c in s.unseen_cells]
     all_dts = [d for s in oof_seqs for d in s.unseen_dts]
     all_silent = np.concatenate([s.is_silent for s in oof_seqs], axis=0)
@@ -303,13 +303,13 @@ def main() -> None:
 
     all_unif = apply_visibility_mask(np.concatenate([s.uniform_probs for s in oof_seqs], axis=0), all_vis)
     u_res = evaluate_predictions(all_unif, all_cells, all_dts, silent_mask=all_silent)
-    u_summary = _summarize_eval(u_res)
+    u_summary = summarize_evaluation(u_res)
     del all_unif, u_res
     gc.collect()
 
     all_diff = apply_visibility_mask(np.concatenate([s.diffusion_probs for s in oof_seqs], axis=0), all_vis)
     d_res = evaluate_predictions(all_diff, all_cells, all_dts, silent_mask=all_silent)
-    d_summary = _summarize_eval(d_res)
+    d_summary = summarize_evaluation(d_res)
     diff_frame_nlls = d_res["frame_nlls"]
     diff_015_frames = _frame_0_15s_nll(all_diff, all_cells, all_dts)
     del all_diff, d_res
@@ -318,7 +318,7 @@ def main() -> None:
     all_prior = np.concatenate(oof_prior_probs, axis=0)
     oof_prior_probs.clear()
     p_res = evaluate_predictions(all_prior, all_cells, all_dts, silent_mask=all_silent)
-    p_summary = _summarize_eval(p_res)
+    p_summary = summarize_evaluation(p_res)
     prior_frame_nlls = p_res["frame_nlls"]
     prior_015_frames = _frame_0_15s_nll(all_prior, all_cells, all_dts)
     plot_reliability_diagram(
@@ -332,21 +332,21 @@ def main() -> None:
     all_raw = np.concatenate(oof_raw_probs, axis=0)
     oof_raw_probs.clear()
     raw_res = evaluate_predictions(all_raw, all_cells, all_dts, silent_mask=all_silent)
-    raw_summary = _summarize_eval(raw_res)
+    raw_summary = summarize_evaluation(raw_res)
     del all_raw, raw_res
     gc.collect()
 
     all_abl = np.concatenate(oof_abl_probs, axis=0)
     oof_abl_probs.clear()
     abl_res = evaluate_predictions(all_abl, all_cells, all_dts, silent_mask=all_silent)
-    abl_summary = _summarize_eval(abl_res)
+    abl_summary = summarize_evaluation(abl_res)
     del all_abl, abl_res
     gc.collect()
 
     all_cal = np.concatenate(oof_cal_probs, axis=0)
     oof_cal_probs.clear()
     cal_res = evaluate_predictions(all_cal, all_cells, all_dts, silent_mask=all_silent)
-    cal_summary = _summarize_eval(cal_res)
+    cal_summary = summarize_evaluation(cal_res)
     cal_frame_nlls = cal_res["frame_nlls"]
     cal_015_frames = _frame_0_15s_nll(all_cal, all_cells, all_dts)
     plot_reliability_diagram(
