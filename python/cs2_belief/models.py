@@ -57,8 +57,10 @@ class BeliefGRU(nn.Module):
         hidden_dim: int = 128,
         num_layers: int = 2,
         dropout: float = 0.2,
+        side_clock_only: bool = False,
     ):
         super().__init__()
+        self.side_clock_only = side_clock_only
         self.input_proj = nn.Sequential(
             nn.Linear(global_dim + num_cells * cell_feat_dim, hidden_dim),
             nn.LayerNorm(hidden_dim),
@@ -76,9 +78,55 @@ class BeliefGRU(nn.Module):
 
     def forward_logits(self, global_feats: torch.Tensor, cell_feats: torch.Tensor) -> torch.Tensor:
         bsz, t_len, num_cells, d_cell = cell_feats.shape
-        flat_cells = cell_feats.view(bsz, t_len, num_cells * d_cell)
-        x = self.input_proj(torch.cat([global_feats, flat_cells], dim=-1))
+        if self.side_clock_only:
+            # Keep only [is_t, round_elapsed_secs / 115.0]; hide all spatial, ally, enemy, smoke & vis features.
+            g_in = torch.zeros_like(global_feats)
+            g_in[..., :2] = global_feats[..., :2]
+            c_in = torch.zeros_like(cell_feats)
+        else:
+            g_in = global_feats
+            c_in = cell_feats
+        flat_cells = c_in.view(bsz, t_len, num_cells * d_cell)
+        x = self.input_proj(torch.cat([g_in, flat_cells], dim=-1))
         h, _ = self.gru(x)
+        return self.head.forward_logits(h, c_in)
+
+    def forward(self, global_feats: torch.Tensor, cell_feats: torch.Tensor) -> torch.Tensor:
+        logits = self.forward_logits(global_feats, cell_feats)
+        return mask_and_log_softmax(logits, cell_feats)
+
+
+class BeliefMLP(nn.Module):
+    """Memoryless single-frame Markov belief baseline using tick-t features only (zero temporal recurrence)."""
+
+    def __init__(
+        self,
+        global_dim: int,
+        num_cells: int,
+        cell_feat_dim: int = 4,
+        hidden_dim: int = 128,
+        dropout: float = 0.2,
+    ):
+        super().__init__()
+        self.input_proj = nn.Sequential(
+            nn.Linear(global_dim + num_cells * cell_feat_dim, hidden_dim),
+            nn.LayerNorm(hidden_dim),
+            nn.GELU(),
+            nn.Dropout(dropout),
+        )
+        self.res_block = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.LayerNorm(hidden_dim),
+            nn.GELU(),
+            nn.Dropout(dropout),
+        )
+        self.head = _CellConditionedHead(hidden_dim, num_cells, cell_feat_dim)
+
+    def forward_logits(self, global_feats: torch.Tensor, cell_feats: torch.Tensor) -> torch.Tensor:
+        bsz, t_len, num_cells, d_cell = cell_feats.shape
+        flat_cells = cell_feats.view(bsz, t_len, num_cells * d_cell)
+        h = self.input_proj(torch.cat([global_feats, flat_cells], dim=-1))
+        h = h + self.res_block(h)
         return self.head.forward_logits(h, cell_feats)
 
     def forward(self, global_feats: torch.Tensor, cell_feats: torch.Tensor) -> torch.Tensor:

@@ -28,7 +28,7 @@ data, radar = load_assets()
 cells = np.asarray(data["cells"], dtype=np.float32)
 
 st.title("CS2 Hidden Enemy Belief Explorer (Mirage · 30 Matches OOF)")
-st.caption("Zero-leakage legal observations (90° FOV + BVH ray occlusion + smoke spheres + flash checks) · Pre-registered Gate.md PASS")
+st.caption("Zero-leakage legal observations (90° FOV + BVH ray occlusion + smoke spheres + flash checks) · 5-Fold OOF Gate.md PASS")
 
 round_ids = [r["id"] for r in data["rounds"]]
 col_ctrl1, col_ctrl2 = st.columns([2, 1])

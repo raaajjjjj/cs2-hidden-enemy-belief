@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import gc
 import json
+import csv
+from collections import defaultdict
 from pathlib import Path
 from typing import Sequence
 
@@ -30,6 +32,7 @@ from cs2_belief.metrics import (
 )
 from cs2_belief.models import (
     BeliefGRU,
+    BeliefMLP,
     BeliefTransformer,
     EmpiricalSideTimePrior,
     belief_cross_entropy_loss,
@@ -55,9 +58,71 @@ def make_match_folds(
     return folds
 
 
-def _build_model(arch: str, global_dim: int, num_cells: int, hidden_dim: int) -> torch.nn.Module:
+def make_team_component_folds(
+    sequences: Sequence[RoundSequence],
+    catalog_csv: Path,
+    n_folds: int = 5,
+    seed: int = 42,
+) -> list[list[str]]:
+    """Partition matches via connected team components so zero teams cross train/val/test folds."""
+    matches = sorted({s.match_id for s in sequences})
+    if len(matches) < n_folds:
+        raise ValueError(f"Need at least {n_folds} matches for {n_folds}-fold CV, got {len(matches)}.")
+
+    slug_to_teams: dict[str, tuple[str, str]] = {}
+    with open(catalog_csv, "r", encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            slug = Path(row["file_name"]).stem
+            if slug in matches:
+                slug_to_teams[slug] = (row["team1"], row["team2"])
+    missing = [m for m in matches if m not in slug_to_teams]
+    if missing:
+        raise ValueError(f"Matches missing from catalog {catalog_csv}: {missing[:3]}")
+
+    adj: dict[str, set[str]] = defaultdict(set)
+    for m in matches:
+        t1, t2 = slug_to_teams[m]
+        adj[t1].add(t2)
+        adj[t2].add(t1)
+
+    visited: set[str] = set()
+    comps: list[list[str]] = []
+    for team in sorted(adj):
+        if team in visited:
+            continue
+        stack = [team]
+        comp_teams: set[str] = set()
+        while stack:
+            cur = stack.pop()
+            if cur in visited:
+                continue
+            visited.add(cur)
+            comp_teams.add(cur)
+            stack.extend(adj[cur] - visited)
+        comp_matches = sorted(m for m in matches if slug_to_teams[m][0] in comp_teams)
+        comps.append(comp_matches)
+
+    if len(comps) < n_folds:
+        raise ValueError(f"Only {len(comps)} connected team components across matches; cannot form {n_folds} disjoint folds.")
+
+    rng = np.random.default_rng(seed)
+    # Shuffle within equal component sizes, largest components packed first into smallest folds.
+    tie_order = {tuple(c): float(rng.random()) for c in comps}
+    comps.sort(key=lambda c: (-len(c), tie_order[tuple(c)]))
+    folds: list[list[str]] = [[] for _ in range(n_folds)]
+    for comp in comps:
+        target = min(range(n_folds), key=lambda i: (len(folds[i]), i))
+        folds[target].extend(comp)
+    return [sorted(fl) for fl in folds]
+
+
+def _build_model(arch: str, global_dim: int, num_cells: int, hidden_dim: int, side_clock_only: bool = False) -> torch.nn.Module:
     if arch == "gru":
-        return BeliefGRU(global_dim=global_dim, num_cells=num_cells, hidden_dim=hidden_dim)
+        return BeliefGRU(global_dim=global_dim, num_cells=num_cells, hidden_dim=hidden_dim, side_clock_only=side_clock_only)
+    if side_clock_only:
+        raise ValueError("--side-clock-only is only implemented for --arch gru.")
+    if arch == "mlp":
+        return BeliefMLP(global_dim=global_dim, num_cells=num_cells, hidden_dim=hidden_dim)
     return BeliefTransformer(global_dim=global_dim, num_cells=num_cells, d_model=hidden_dim)
 
 
@@ -76,9 +141,10 @@ def _train_or_resume_seed_fold(
     legacy_ckpt_path: Path | None,
     resume: bool,
     device: torch.device,
+    side_clock_only: bool = False,
 ) -> tuple[torch.nn.Module, float]:
     global_dim = train_seqs[0].global_feats.shape[1]
-    model = _build_model(arch, global_dim=global_dim, num_cells=num_cells, hidden_dim=hidden_dim).to(device)
+    model = _build_model(arch, global_dim=global_dim, num_cells=num_cells, hidden_dim=hidden_dim, side_clock_only=side_clock_only).to(device)
 
     load_path = None
     if resume:
@@ -106,6 +172,14 @@ def _train_or_resume_seed_fold(
             collate_round_sequences(train_items_by_len[i : i + batch_size])
             for i in range(0, len(train_items_by_len), batch_size)
         ]
+        val_items_by_len = sorted(
+            list(BeliefSequenceDataset(val_seqs, num_cells=num_cells)),
+            key=lambda d: d["global_feats"].shape[0],
+        )
+        val_batches = [
+            collate_round_sequences(val_items_by_len[i : i + batch_size])
+            for i in range(0, len(val_items_by_len), batch_size)
+        ]
 
         for epoch in range(1, epochs + 1):
             model.train()
@@ -128,12 +202,21 @@ def _train_or_resume_seed_fold(
                 opt.step()
                 total_loss += float(loss.item())
 
-            val_probs = predict_belief_sequences(
-                model, val_seqs, num_cells=num_cells, device=device, batch_size=batch_size
-            )
-            val_cells = [c for s in val_seqs for c in s.unseen_cells]
-            val_dts = [d for s in val_seqs for d in s.unseen_dts]
-            val_nll = evaluate_predictions(val_probs, val_cells, val_dts)["nll"]
+            model.eval()
+            val_nll_sum = 0.0
+            val_frames = 0.0
+            with torch.no_grad():
+                for vb in val_batches:
+                    lp = model(
+                        vb["global_feats"].to(device),
+                        vb["cell_feats"].to(device),
+                    )
+                    lp_clipped = lp.exp().clamp(min=1e-6).log()
+                    frame_loss = -(vb["target_dist"].to(device) * lp_clipped).sum(dim=-1)
+                    vmask = vb["valid_mask"].to(device)
+                    val_nll_sum += float((frame_loss * vmask).sum().item())
+                    val_frames += float(vmask.sum().item())
+            val_nll = val_nll_sum / max(val_frames, 1.0)
             print(
                 f"  Epoch {epoch:02d}/{epochs:02d} | train_loss={total_loss / max(len(static_batches), 1):.4f} | val_nll={val_nll:.4f}",
                 flush=True,
@@ -182,7 +265,7 @@ def main() -> None:
     parser.add_argument("--map-json", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--cache-path", type=Path, default=None)
-    parser.add_argument("--arch", choices=["gru", "transformer"], default="gru")
+    parser.add_argument("--arch", choices=["gru", "transformer", "mlp"], default="gru")
     parser.add_argument("--n-folds", type=int, default=5)
     parser.add_argument("--n-seeds", type=int, default=3)
     parser.add_argument("--epochs", type=int, default=16)
@@ -192,6 +275,9 @@ def main() -> None:
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--side-clock-only", action="store_true")
+    parser.add_argument("--group-by", choices=["match", "team"], default="match")
+    parser.add_argument("--catalog-csv", type=Path, default=Path("data/metadata/mirage_catalog.csv"))
     args = parser.parse_args()
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -204,7 +290,10 @@ def main() -> None:
         cache_path=cache_path,
     )
 
-    folds = make_match_folds(sequences, n_folds=args.n_folds, seed=args.seed)
+    if args.group_by == "team":
+        folds = make_team_component_folds(sequences, catalog_csv=args.catalog_csv, n_folds=args.n_folds, seed=args.seed)
+    else:
+        folds = make_match_folds(sequences, n_folds=args.n_folds, seed=args.seed)
     print(
         f"Loaded {len(sequences)} rounds across {sum(len(f) for f in folds)} matches "
         f"({args.n_folds} folds, {args.n_seeds} seeds/fold).",
@@ -263,6 +352,7 @@ def main() -> None:
                 legacy_ckpt_path=legacy_ckpt,
                 resume=args.resume,
                 device=device,
+                side_clock_only=args.side_clock_only,
             )
             seed_temps.append(round(temp, 4))
             print(f"  Fold {f_idx + 1} seed {s_idx + 1} val temperature T={temp:.3f}", flush=True)
@@ -279,6 +369,8 @@ def main() -> None:
             seed_abl_list.append(apply_temperature_to_logits(abl_logits, temp, test_vis))
             del model
             gc.collect()
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
 
         fold_temps.append(seed_temps)
         mean_raw = np.mean(seed_raw_list, axis=0).astype(np.float32)
@@ -371,10 +463,10 @@ def main() -> None:
     del all_cal_logits
     gc.collect()
 
-    boot_overall_prior = paired_match_bootstrap(all_matches, cal_frame_nlls, prior_frame_nlls, n_boot=2000, seed=args.seed)
-    boot_015_prior = paired_match_bootstrap(all_matches, cal_015_frames, prior_015_frames, n_boot=2000, seed=args.seed)
-    boot_overall_diff = paired_match_bootstrap(all_matches, cal_frame_nlls, diff_frame_nlls, n_boot=2000, seed=args.seed)
-    boot_015_diff = paired_match_bootstrap(all_matches, cal_015_frames, diff_015_frames, n_boot=2000, seed=args.seed)
+    boot_overall_prior = paired_match_bootstrap(all_matches, cal_frame_nlls, prior_frame_nlls, n_boot=20000, seed=args.seed)
+    boot_015_prior = paired_match_bootstrap(all_matches, cal_015_frames, prior_015_frames, n_boot=20000, seed=args.seed)
+    boot_overall_diff = paired_match_bootstrap(all_matches, cal_frame_nlls, diff_frame_nlls, n_boot=20000, seed=args.seed)
+    boot_015_diff = paired_match_bootstrap(all_matches, cal_015_frames, diff_015_frames, n_boot=20000, seed=args.seed)
 
     n_matches = len(set(all_matches))
     pass_1 = n_matches >= 10 and boot_overall_prior.ci_high < 0.0

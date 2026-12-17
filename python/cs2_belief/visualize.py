@@ -34,7 +34,7 @@ def plot_reliability_diagram(
         label=f"Model (ECE={bins.ece:.4f})",
     )
     ax1.set_ylabel(ylabel)
-    ax1.set_title(title)
+    ax1.set_title(title, fontsize=10)
     ax1.legend(loc="upper left")
     ax1.grid(alpha=0.3)
 
@@ -51,7 +51,7 @@ def plot_reliability_diagram(
     ax2.grid(alpha=0.3)
 
     fig.tight_layout()
-    fig.savefig(out_path, dpi=150)
+    fig.savefig(out_path, dpi=150, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -102,5 +102,5 @@ def plot_belief_heatmap_frame(
     ax.set_aspect("equal")
     ax.legend(loc="upper right")
     fig.tight_layout()
-    fig.savefig(out_path, dpi=150)
+    fig.savefig(out_path, dpi=150, bbox_inches="tight")
     plt.close(fig)

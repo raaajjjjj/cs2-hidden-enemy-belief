@@ -248,24 +248,18 @@ def paired_match_bootstrap(
     match_arr = match_arr[valid]
     diffs = diffs[valid]
 
-    unique_matches = np.unique(match_arr)
+    unique_matches, inverse = np.unique(match_arr, return_inverse=True)
     n_matches = len(unique_matches)
     if n_matches == 0:
         raise ValueError("No valid samples for bootstrap evaluation.")
 
-    match_sums = np.zeros(n_matches, dtype=np.float64)
-    match_counts = np.zeros(n_matches, dtype=np.float64)
-    for idx, mid in enumerate(unique_matches):
-        m = match_arr == mid
-        match_sums[idx] = float(np.sum(diffs[m]))
-        match_counts[idx] = float(np.sum(m))
+    match_sums = np.bincount(inverse, weights=diffs, minlength=n_matches).astype(np.float64)
+    match_counts = np.bincount(inverse, minlength=n_matches).astype(np.float64)
 
     observed_diff = float(np.sum(match_sums) / np.sum(match_counts))
     rng = np.random.default_rng(seed)
-    boot_diffs = np.empty(n_boot, dtype=np.float64)
-    for b in range(n_boot):
-        draw = rng.integers(0, n_matches, size=n_matches)
-        boot_diffs[b] = np.sum(match_sums[draw]) / np.sum(match_counts[draw])
+    draws = rng.integers(0, n_matches, size=(n_boot, n_matches))
+    boot_diffs = np.sum(match_sums[draws], axis=1) / np.sum(match_counts[draws], axis=1)
 
     return BootstrapResult(
         mean_diff=observed_diff,
@@ -285,98 +279,104 @@ def evaluate_predictions(
     min_expected_count: float = 0.02,
 ) -> dict:
     """Evaluate NLL (primary, overall & stratified), Brier, and equal-mass / q>0.05 calibration."""
-    n_frames = len(unseen_cells_per_frame)
+    n_frames, num_cells = probs_matrix.shape
     frame_nlls = np.full(n_frames, np.nan, dtype=np.float64)
     frame_briers = np.full(n_frames, np.nan, dtype=np.float64)
 
-    all_pred_counts: list[np.ndarray] = []
-    all_obs_counts: list[np.ndarray] = []
-    all_occ_q: list[np.ndarray] = []
-    all_occ_y: list[np.ndarray] = []
-
-    strat_nlls: dict[str, list[float]] = {b: [] for b in TIME_BUCKETS}
-    dyn_0_15_nlls: list[float] = []
-    silent_nlls: list[float] = []
-    active_nlls: list[float] = []
-
-    for i in range(n_frames):
-        cells = unseen_cells_per_frame[i]
-        dts = unseen_dts_per_frame[i]
+    rows, cols, weights, bkt_ids = [], [], [], []
+    k_per_frame = np.zeros(n_frames, dtype=np.int32)
+    bkt_code_map = {"0-2s": 0, "2-5s": 1, "5-15s": 2, "15s+": 3, "never_seen": 4}
+    for i, (cells, dts) in enumerate(zip(unseen_cells_per_frame, unseen_dts_per_frame)):
         k = len(cells)
         if k == 0:
             continue
+        k_per_frame[i] = k
+        w = 1.0 / k
+        for c, dt in zip(cells, dts):
+            rows.append(i)
+            cols.append(c)
+            weights.append(w)
+            bkt_ids.append(bkt_code_map[bucket_time_since_seen(dt)])
 
-        p = probs_matrix[i]
-        fnll = unseen_enemy_nll(p, cells)
-        frame_nlls[i] = fnll
+    valid_mask = k_per_frame > 0
+    if rows:
+        rows_a = np.asarray(rows, dtype=np.int64)
+        cols_a = np.asarray(cols, dtype=np.int64)
+        w_a = np.asarray(weights, dtype=np.float64)
+        b_a = np.asarray(bkt_ids, dtype=np.int8)
+
+        probs_tc = np.clip(probs_matrix[rows_a, cols_a].astype(np.float64), 1e-6, 1.0)
+        nlls_t = -np.log(probs_tc)
+
+        valid_sums = np.bincount(rows_a, weights=nlls_t * w_a, minlength=n_frames)
+        frame_nlls[valid_mask] = valid_sums[valid_mask]
+
+        stratified_summary = {}
+        for bkt_name, code in bkt_code_map.items():
+            m = b_a == code
+            stratified_summary[bkt_name] = {
+                "count": int(np.sum(m)),
+                "nll": float(np.mean(nlls_t[m])) if np.any(m) else float("nan"),
+            }
+        m015 = b_a <= 2
+        stratified_summary["0-15s"] = {
+            "count": int(np.sum(m015)),
+            "nll": float(np.mean(nlls_t[m015])) if np.any(m015) else float("nan"),
+        }
 
         if silent_mask is not None:
-            if silent_mask[i]:
-                silent_nlls.append(fnll)
-            else:
-                active_nlls.append(fnll)
+            sil_arr = np.asarray(silent_mask, dtype=bool)
+            sil_vals = frame_nlls[valid_mask & sil_arr]
+            act_vals = frame_nlls[valid_mask & (~sil_arr)]
+            silent_nll = float(np.mean(sil_vals)) if len(sil_vals) else float("nan")
+            active_nll = float(np.mean(act_vals)) if len(act_vals) else float("nan")
+            silent_count = int(len(sil_vals))
+            active_count = int(len(act_vals))
+        else:
+            silent_nll = active_nll = float("nan")
+            silent_count = active_count = 0
 
-        obs_counts = np.zeros(len(p), dtype=np.float32)
-        for c in cells:
-            obs_counts[c] += 1.0
+        valid_idx = np.flatnonzero(valid_mask)
+        row_to_v = np.empty(n_frames, dtype=np.int64)
+        row_to_v[valid_idx] = np.arange(len(valid_idx), dtype=np.int64)
+        v_rows = row_to_v[rows_a]
 
-        p32 = np.clip(p, 0.0, 1.0).astype(np.float32, copy=False)
-        q_occ = (1.0 - np.power(1.0 - p32, k)).astype(np.float32, copy=False)
-        y_occ = (obs_counts > 0).astype(np.float32, copy=False)
-        frame_briers[i] = float(np.mean((q_occ - y_occ) ** 2))
+        obs_cnt = np.zeros((len(valid_idx), num_cells), dtype=np.float32)
+        np.add.at(obs_cnt, (v_rows, cols_a), 1.0)
+        p32 = np.clip(probs_matrix[valid_idx], 0.0, 1.0).astype(np.float32, copy=False)
+        k_v = k_per_frame[valid_idx][:, None].astype(np.float32)
+        q_occ = (1.0 - np.power(1.0 - p32, k_v)).astype(np.float32, copy=False)
+        y_occ = (obs_cnt > 0).astype(np.float32, copy=False)
+        frame_briers[valid_idx] = np.mean((q_occ - y_occ) ** 2, axis=1)
 
-        all_pred_counts.append((k * p32).astype(np.float32, copy=False))
-        all_obs_counts.append(obs_counts)
-        all_occ_q.append(q_occ)
-        all_occ_y.append(y_occ)
-
-        for cell_idx, dt in zip(cells, dts):
-            bucket = bucket_time_since_seen(dt)
-            p_c = float(np.clip(p[cell_idx], 1e-6, 1.0))
-            nll_c = -float(np.log(p_c))
-            strat_nlls[bucket].append(nll_c)
-            if bucket in ("0-2s", "2-5s", "5-15s"):
-                dyn_0_15_nlls.append(nll_c)
-
-    if all_pred_counts:
-        pred_cnt = np.concatenate(all_pred_counts).astype(np.float32, copy=False)
-        obs_cnt = np.concatenate(all_obs_counts).astype(np.float32, copy=False)
-        del all_pred_counts, all_obs_counts
-
-        eq_all = compute_equal_mass_calibration_bins(pred_cnt, obs_cnt, n_bins=n_bins)
-        nt_mask = pred_cnt >= min_expected_count
+        pred_cnt_flat = (k_v * p32).ravel()
+        obs_cnt_flat = obs_cnt.ravel()
+        eq_all = compute_equal_mass_calibration_bins(pred_cnt_flat, obs_cnt_flat, n_bins=n_bins)
+        nt_mask = pred_cnt_flat >= min_expected_count
         eq_nontrivial = (
-            compute_equal_mass_calibration_bins(pred_cnt[nt_mask], obs_cnt[nt_mask], n_bins=n_bins)
+            compute_equal_mass_calibration_bins(pred_cnt_flat[nt_mask], obs_cnt_flat[nt_mask], n_bins=n_bins)
             if np.any(nt_mask)
             else compute_equal_mass_calibration_bins(np.array([0.0]), np.array([0.0]), n_bins=1)
         )
-        del pred_cnt, obs_cnt, nt_mask
+        del pred_cnt_flat, obs_cnt_flat, nt_mask, obs_cnt, p32, k_v
 
-        occ_q = np.concatenate(all_occ_q).astype(np.float32, copy=False)
-        occ_y = np.concatenate(all_occ_y).astype(np.float32, copy=False)
-        del all_occ_q, all_occ_y
-        q_gt_005_mask = occ_q > 0.05
+        occ_q_flat = q_occ.ravel()
+        occ_y_flat = y_occ.ravel()
+        del q_occ, y_occ
+        q_gt_005_mask = occ_q_flat > 0.05
         q_gt_005_bins = (
-            compute_equal_mass_calibration_bins(occ_q[q_gt_005_mask], occ_y[q_gt_005_mask], n_bins=n_bins)
+            compute_equal_mass_calibration_bins(occ_q_flat[q_gt_005_mask], occ_y_flat[q_gt_005_mask], n_bins=n_bins)
             if np.any(q_gt_005_mask)
             else compute_equal_mass_calibration_bins(np.array([0.0]), np.array([0.0]), n_bins=1)
         )
-        del occ_q, occ_y, q_gt_005_mask
+        del occ_q_flat, occ_y_flat, q_gt_005_mask
     else:
         empty = compute_equal_mass_calibration_bins(np.array([0.0]), np.array([0.0]), n_bins=1)
         eq_all = eq_nontrivial = q_gt_005_bins = empty
-
-    stratified_summary = {
-        b: {
-            "count": len(vals),
-            "nll": float(np.mean(vals)) if vals else float("nan"),
-        }
-        for b, vals in strat_nlls.items()
-    }
-    stratified_summary["0-15s"] = {
-        "count": len(dyn_0_15_nlls),
-        "nll": float(np.mean(dyn_0_15_nlls)) if dyn_0_15_nlls else float("nan"),
-    }
+        stratified_summary = {b: {"count": 0, "nll": float("nan")} for b in TIME_BUCKETS}
+        stratified_summary["0-15s"] = {"count": 0, "nll": float("nan")}
+        silent_nll = active_nll = float("nan")
+        silent_count = active_count = 0
 
     return {
         "n_frames": int(np.sum(~np.isnan(frame_nlls))),
@@ -389,10 +389,10 @@ def evaluate_predictions(
         "q_gt_005_bins": q_gt_005_bins,
         "frame_nlls": frame_nlls,
         "stratified_by_time_since_seen": stratified_summary,
-        "silent_nll": float(np.mean(silent_nlls)) if silent_nlls else float("nan"),
-        "active_nll": float(np.mean(active_nlls)) if active_nlls else float("nan"),
-        "silent_count": len(silent_nlls),
-        "active_count": len(active_nlls),
+        "silent_nll": silent_nll,
+        "active_nll": active_nll,
+        "silent_count": silent_count,
+        "active_count": active_count,
     }
 
 
@@ -415,6 +415,35 @@ def summarize_evaluation(res: dict) -> dict:
     }
 
 
+def _extract_sparse_targets(
+    unseen_cells: Sequence[Sequence[int]],
+    unseen_dts: Sequence[Sequence[float | None]],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    rows, cols, weights, codes = [], [], [], []
+    for i, (cells, dts) in enumerate(zip(unseen_cells, unseen_dts)):
+        k = len(cells)
+        if k == 0:
+            continue
+        w = 1.0 / k
+        for c, dt in zip(cells, dts):
+            rows.append(i)
+            cols.append(c)
+            weights.append(w)
+            if dt is None or np.isnan(dt):
+                codes.append(3)
+            elif dt < 15.0:
+                codes.append(1)
+            else:
+                codes.append(2)
+    return (
+        np.asarray(rows, dtype=np.int64),
+        np.asarray(cols, dtype=np.int64),
+        np.asarray(weights, dtype=np.float64),
+        np.asarray(codes, dtype=np.int8),
+        np.asarray([len(c) > 0 for c in unseen_cells], dtype=bool),
+    )
+
+
 def run_shuffle_null(
     test_seqs: Sequence,
     test_logits: np.ndarray,
@@ -429,56 +458,60 @@ def run_shuffle_null(
     frame_tbin = []
     frame_vis = []
     for s_idx, s in enumerate(test_seqs):
-        for t in range(s.global_feats.shape[0]):
-            frame_seq_idx.append(s_idx)
-            frame_side.append(s.observer_side)
-            frame_tbin.append(elapsed_time_bin(float(s.round_elapsed_secs[t])))
-            frame_vis.append(s.cell_feats[t, :, 0])
+        t_len = s.global_feats.shape[0]
+        frame_seq_idx.extend([s_idx] * t_len)
+        frame_side.extend([s.observer_side] * t_len)
+        frame_tbin.extend(elapsed_time_bin(float(t)) for t in s.round_elapsed_secs)
+        frame_vis.append(s.cell_feats[:, :, 0])
 
-    frame_seq_idx_arr = np.asarray(frame_seq_idx)
-    frame_vis_arr = np.stack(frame_vis, axis=0)
+    frame_seq_idx_arr = np.asarray(frame_seq_idx, dtype=np.int64)
+    frame_vis_arr = np.concatenate(frame_vis, axis=0)
     buckets: dict[tuple[str, int], np.ndarray] = {}
     for i, (side, tb) in enumerate(zip(frame_side, frame_tbin)):
         buckets.setdefault((side, tb), []).append(i)
-    buckets = {k: np.asarray(v) for k, v in buckets.items()}
+    bucket_data = []
+    for indices_list in buckets.values():
+        indices = np.asarray(indices_list, dtype=np.int64)
+        seqs_in_bkt = frame_seq_idx_arr[indices]
+        uniq_seqs = np.unique(seqs_in_bkt)
+        seq_others = {
+            int(sid): indices[seqs_in_bkt != sid]
+            for sid in uniq_seqs
+        }
+        bucket_data.append((indices, seqs_in_bkt, seq_others))
 
     test_cells = [c for s in test_seqs for c in s.unseen_cells]
     test_dts = [d for s in test_seqs for d in s.unseen_dts]
+    rows_a, cols_a, w_a, codes_a, _ = _extract_sparse_targets(test_cells, test_dts)
+    n_valid = int(np.sum(np.bincount(rows_a, minlength=len(test_cells)) > 0)) if len(rows_a) else 0
+    m015 = codes_a == 1
+    mnev = codes_a == 3
 
     overall_nlls, s015_nlls, s_never_nlls = [], [], []
+    n_total = len(test_cells)
     for seed_offset in range(n_seeds):
         rng = np.random.default_rng(base_seed + seed_offset)
-        shuffled_logits = np.empty_like(test_logits)
-        for indices in buckets.values():
+        perm_map = np.arange(n_total, dtype=np.int64)
+        for indices, seqs_in_bkt, seq_others in bucket_data:
             if len(indices) == 1:
-                shuffled_logits[indices[0]] = test_logits[indices[0]]
                 continue
-            perm = rng.permutation(indices)
-            for k, orig_i in enumerate(indices):
-                cand = perm[k]
-                if frame_seq_idx_arr[cand] == frame_seq_idx_arr[orig_i]:
-                    others = indices[frame_seq_idx_arr[indices] != frame_seq_idx_arr[orig_i]]
+            cand = rng.permutation(indices)
+            same = frame_seq_idx_arr[cand] == seqs_in_bkt
+            if np.any(same):
+                bad_pos = np.where(same)[0]
+                for pos in bad_pos:
+                    others = seq_others[int(seqs_in_bkt[pos])]
                     if len(others) > 0:
-                        cand = int(rng.choice(others))
-                shuffled_logits[orig_i] = test_logits[cand]
+                        cand[pos] = int(others[int(rng.integers(0, len(others)))])
+            perm_map[indices] = cand
 
+        shuffled_logits = test_logits[perm_map]
         probs = apply_temperature_to_logits(shuffled_logits, temperature, frame_vis_arr)
-        frame_nlls = []
-        s015 = []
-        snev = []
-        for i, (cells, dts) in enumerate(zip(test_cells, test_dts)):
-            if not cells:
-                continue
-            vals = [-float(np.log(np.clip(probs[i, c], 1e-6, 1.0))) for c in cells]
-            frame_nlls.append(float(np.mean(vals)))
-            for v, dt in zip(vals, dts):
-                if dt is None or np.isnan(dt):
-                    snev.append(v)
-                elif dt < 15.0:
-                    s015.append(v)
-        overall_nlls.append(float(np.mean(frame_nlls)))
-        s015_nlls.append(float(np.mean(s015)))
-        s_never_nlls.append(float(np.mean(snev)))
+        target_nlls = -np.log(np.clip(probs[rows_a, cols_a], 1e-6, 1.0))
+        overall_nlls.append(float(np.sum(target_nlls * w_a) / max(n_valid, 1)))
+        s015_nlls.append(float(np.mean(target_nlls[m015])) if np.any(m015) else float("nan"))
+        s_never_nlls.append(float(np.mean(target_nlls[mnev])) if np.any(mnev) else float("nan"))
+        del shuffled_logits, probs, target_nlls
 
     return {
         "n_seeds": n_seeds,
@@ -497,18 +530,28 @@ def evaluate_per_match(
     unseen_dts_per_frame: Sequence[Sequence[float | None]],
 ) -> dict[str, dict]:
     """Compute per-match NLL (overall and 0-15s dynamic stratum) cleanly."""
+    rows_a, cols_a, w_a, codes_a, valid_frame = _extract_sparse_targets(
+        unseen_cells_per_frame, unseen_dts_per_frame
+    )
+    target_nlls = -np.log(np.clip(probs_matrix[rows_a, cols_a], 1e-6, 1.0)) if len(rows_a) else np.empty(0)
+    frame_nll = np.zeros(len(unseen_cells_per_frame), dtype=np.float64)
+    if len(rows_a):
+        np.add.at(frame_nll, rows_a, target_nlls * w_a)
+
     match_arr = np.asarray(match_ids)
+    unique_matches, m_inv = np.unique(match_arr, return_inverse=True)
+    target_m = m_inv[rows_a] if len(rows_a) else np.empty(0, dtype=np.int64)
+
     out: dict[str, dict] = {}
-    for mid in sorted(set(match_ids)):
-        idx = np.where(match_arr == mid)[0]
-        sub_probs = probs_matrix[idx]
-        sub_cells = [unseen_cells_per_frame[i] for i in idx]
-        sub_dts = [unseen_dts_per_frame[i] for i in idx]
-        res = evaluate_predictions(sub_probs, sub_cells, sub_dts)
-        out[mid] = {
-            "n_frames": res["n_frames"],
-            "nll": res["nll"],
-            "nll_0_15s": res["stratified_by_time_since_seen"]["0-15s"]["nll"],
-            "nll_never_seen": res["stratified_by_time_since_seen"]["never_seen"]["nll"],
+    for idx_m, mid in enumerate(unique_matches):
+        f_mask = (m_inv == idx_m) & valid_frame
+        t_mask_m = target_m == idx_m
+        m015 = t_mask_m & (codes_a == 1)
+        mnev = t_mask_m & (codes_a == 3)
+        out[str(mid)] = {
+            "n_frames": int(np.sum(f_mask)),
+            "nll": float(np.mean(frame_nll[f_mask])) if np.any(f_mask) else float("nan"),
+            "nll_0_15s": float(np.mean(target_nlls[m015])) if np.any(m015) else float("nan"),
+            "nll_never_seen": float(np.mean(target_nlls[mnev])) if np.any(mnev) else float("nan"),
         }
     return out
