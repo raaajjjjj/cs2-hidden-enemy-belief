@@ -193,8 +193,8 @@
       <canvas id="nllChart" width="480" height="190"></canvas>
 
       <div class="notes">
-        <p><strong>How to read this:</strong> The model only observes living allies, line-of-sight enemies (BVH mesh + 90&deg; FOV + smoke occlusion), causal kill-feed, bomb state, and round timer—zero hidden enemy truth enters the input.</p>
-        <p style="margin-top:8px;">Notice how the <em>Empirical Side &times; Time Prior</em> captures early-round clock defaults, while <em>BeliefGRU</em> locks sharply onto active executes and post-sighting 0–15 s tracks (<code>-1.71</code> nats better across 30 matches).</p>
+        <p><strong>How to read this:</strong> The Rust visibility filter uses living allies, line-of-sight enemies (BVH mesh + 90&deg; FOV + smoke occlusion), causal kill-feed, bomb state, and round timer to derive legal observations fed to the model—zero hidden enemy truth enters the input.</p>
+        <p style="margin-top:8px;">Notice how the <em>Empirical Side &times; Time Prior</em> captures early-round clock defaults, while <em>BeliefGRU</em> locks sharply onto active executes and post-sighting 0–15 s tracks (<code>-1.01</code> frame-bootstrapped nats vs. the <em>MixRegimeLogLin</em> benchmark across 30 matches).</p>
       </div>
     </div>
   </div>

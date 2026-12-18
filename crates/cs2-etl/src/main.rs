@@ -374,13 +374,7 @@ fn process_single_demo(
                     let fired = shot_ticks_by_slot
                         .get(&cur.slot)
                         .is_some_and(|st| st.iter().any(|&t| t > tick && t <= *next_tick));
-                    Some(BcActionTarget {
-                        observer_slot: cur.slot,
-                        move_vel_xy: [cur.vel[0], cur.vel[1]],
-                        dyaw_deg: angle_diff_deg(nxt.yaw, cur.yaw),
-                        dpitch_deg: nxt.pitch - cur.pitch,
-                        fired,
-                    })
+                    Some(build_bc_action_target(cur, nxt, fired))
                 });
 
                 let sample = build_legal_sample(
@@ -407,6 +401,16 @@ fn process_single_demo(
 
     writer.flush()?;
     Ok((match_id, written))
+}
+
+fn build_bc_action_target(cur: &RawPlayerTruth, nxt: &RawPlayerTruth, fired: bool) -> BcActionTarget {
+    BcActionTarget {
+        observer_slot: cur.slot,
+        move_vel_xy: [nxt.vel[0], nxt.vel[1]],
+        dyaw_deg: angle_diff_deg(nxt.yaw, cur.yaw),
+        dpitch_deg: nxt.pitch - cur.pitch,
+        fired,
+    }
 }
 
 fn cmd_process(
@@ -533,5 +537,50 @@ fn main() -> Result<()> {
             strict_fpp,
             skip_existing,
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_player(vel: [f32; 3], yaw: f32, pitch: f32) -> RawPlayerTruth {
+        RawPlayerTruth {
+            slot: 2,
+            steamid: 0,
+            side: Side::Ct,
+            alive: true,
+            pos: [0.0, 0.0, 0.0],
+            vel,
+            yaw,
+            pitch,
+            health: 100,
+            armor: 100,
+            has_helmet: true,
+            has_defuser: false,
+            has_bomb: false,
+            equipment_value: 4000,
+            money: 4000,
+            active_weapon: None,
+            is_crouched: false,
+            is_walking: false,
+            is_jumping: false,
+            is_scoped: false,
+            is_defusing: false,
+            is_blinded: false,
+            flash_duration: 0.0,
+        }
+    }
+
+    #[test]
+    fn bc_action_target_uses_next_tick_velocity_and_deltas() {
+        let cur = dummy_player([10.0, -20.0, 0.0], 175.0, 2.0);
+        let nxt = dummy_player([140.0, 85.0, 0.0], -175.0, -1.5);
+        let tgt = build_bc_action_target(&cur, &nxt, true);
+        assert_eq!(tgt.observer_slot, 2);
+        assert_eq!(tgt.move_vel_xy, [140.0, 85.0]);
+        assert!((tgt.dyaw_deg - 10.0).abs() < 1e-4);
+        assert!((tgt.dpitch_deg + 3.5).abs() < 1e-4);
+        assert!(tgt.fired);
     }
 }

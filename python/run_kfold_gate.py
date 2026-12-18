@@ -329,6 +329,7 @@ def main() -> None:
 
         seed_raw_list: list[np.ndarray] = []
         seed_cal_list: list[np.ndarray] = []
+        seed_cal_unmasked_list: list[np.ndarray] = []
         seed_abl_list: list[np.ndarray] = []
         seed_temps: list[float] = []
 
@@ -362,6 +363,7 @@ def main() -> None:
             )
             seed_raw_list.append(apply_temperature_to_logits(test_logits, 1.0, test_vis))
             seed_cal_list.append(apply_temperature_to_logits(test_logits, temp, test_vis))
+            seed_cal_unmasked_list.append(apply_temperature_to_logits(test_logits, temp, None))
 
             abl_logits = predict_belief_sequences(
                 model, abl_seqs, num_cells=num_cells, device=device, batch_size=args.batch_size, return_logits=True
@@ -375,12 +377,13 @@ def main() -> None:
         fold_temps.append(seed_temps)
         mean_raw = np.mean(seed_raw_list, axis=0).astype(np.float32)
         mean_cal = np.mean(seed_cal_list, axis=0).astype(np.float32)
+        mean_cal_unmasked = np.mean(seed_cal_unmasked_list, axis=0).astype(np.float32)
         mean_abl = np.mean(seed_abl_list, axis=0).astype(np.float32)
 
         oof_raw_probs.append(mean_raw)
         oof_cal_probs.append(mean_cal)
-        # Log-probabilities of ensemble serve cleanly as unmasked logits for shuffle null.
-        oof_cal_logits.append(np.log(np.clip(mean_cal, 1e-8, 1.0)).astype(np.float32))
+        # Use unmasked calibrated log-probabilities so shuffle null does not double-mask donor + target visibility.
+        oof_cal_logits.append(np.log(np.clip(mean_cal_unmasked, 1e-8, 1.0)).astype(np.float32))
         oof_abl_probs.append(mean_abl)
 
         prior = EmpiricalSideTimePrior(num_cells=num_cells).fit(train_seqs + val_seqs)
@@ -393,13 +396,14 @@ def main() -> None:
     all_matches = [s.match_id for s in oof_seqs for _ in s.unseen_cells]
     all_vis = np.concatenate([s.cell_feats[:, :, 0] for s in oof_seqs], axis=0)
 
-    all_unif = apply_visibility_mask(np.concatenate([s.uniform_probs for s in oof_seqs], axis=0), all_vis)
+    # Rust ETL baselines (uniform_reachable, navmesh_diffusion) already apply visible_floor = 1e-4 once.
+    all_unif = np.concatenate([s.uniform_probs for s in oof_seqs], axis=0)
     u_res = evaluate_predictions(all_unif, all_cells, all_dts, silent_mask=all_silent)
     u_summary = summarize_evaluation(u_res)
     del all_unif, u_res
     gc.collect()
 
-    all_diff = apply_visibility_mask(np.concatenate([s.diffusion_probs for s in oof_seqs], axis=0), all_vis)
+    all_diff = np.concatenate([s.diffusion_probs for s in oof_seqs], axis=0)
     d_res = evaluate_predictions(all_diff, all_cells, all_dts, silent_mask=all_silent)
     d_summary = summarize_evaluation(d_res)
     diff_frame_nlls = d_res["frame_nlls"]

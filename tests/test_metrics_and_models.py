@@ -208,3 +208,93 @@ def test_make_team_component_folds_disjoint(tmp_path: Path):
         other_teams = {t for j, o in enumerate(folds) if j != idx for m in o for t in slug_teams[m]}
         assert fl_teams.isdisjoint(other_teams)
 
+
+def test_unmasked_shuffle_null_avoids_donor_visibility_leak():
+    num_cells = 6
+    c0 = np.zeros((2, num_cells, 4), dtype=np.float32)
+    c0[:, 0, 0] = 1.0  # cell 0 visible in round 0
+    c1 = np.zeros((2, num_cells, 4), dtype=np.float32)
+    c1[:, 1, 0] = 1.0  # cell 1 visible in round 1
+
+    # Targets sit in cell 1 during round 0 (cell 1 hidden in r0, visible in r1)
+    # and in cell 0 during round 1 (cell 0 hidden in r1, visible in r0).
+    seqs = [
+        RoundSequence(
+            match_id="m0",
+            map_name="de_mirage",
+            round_num=1,
+            observer_side="T",
+            round_elapsed_secs=np.array([5.0, 15.0], dtype=np.float32),
+            is_silent=np.ones(2, dtype=bool),
+            global_feats=np.zeros((2, 140), dtype=np.float32),
+            cell_feats=c0,
+            unseen_cells=[[1], [1]],
+            unseen_dts=[[2.0], [2.0]],
+            uniform_probs=np.full((2, num_cells), 1.0 / num_cells, dtype=np.float32),
+            diffusion_probs=np.full((2, num_cells), 1.0 / num_cells, dtype=np.float32),
+            bc_targets=np.zeros((2, 5), dtype=np.float32),
+            bc_valid_mask=np.ones(2, dtype=bool),
+        ),
+        RoundSequence(
+            match_id="m1",
+            map_name="de_mirage",
+            round_num=2,
+            observer_side="T",
+            round_elapsed_secs=np.array([5.0, 15.0], dtype=np.float32),
+            is_silent=np.ones(2, dtype=bool),
+            global_feats=np.zeros((2, 140), dtype=np.float32),
+            cell_feats=c1,
+            unseen_cells=[[0], [0]],
+            unseen_dts=[[2.0], [2.0]],
+            uniform_probs=np.full((2, num_cells), 1.0 / num_cells, dtype=np.float32),
+            diffusion_probs=np.full((2, num_cells), 1.0 / num_cells, dtype=np.float32),
+            bc_targets=np.zeros((2, 5), dtype=np.float32),
+            bc_valid_mask=np.ones(2, dtype=bool),
+        ),
+    ]
+    unmasked_logits = np.zeros((4, num_cells), dtype=np.float32)
+    masked_donor = np.concatenate([apply_visibility_mask(np.full((2, num_cells), 1.0 / num_cells), c[:, :, 0]) for c in (c0, c1)], axis=0)
+    premasked_logits = np.log(np.clip(masked_donor, 1e-8, 1.0)).astype(np.float32)
+
+    shuf_clean = run_shuffle_null(seqs, unmasked_logits, 1.0, n_seeds=3)
+    shuf_leaky = run_shuffle_null(seqs, premasked_logits, 1.0, n_seeds=3)
+    # Uniform over (num_cells - 1) hidden cells has NLL = log(5) ~= 1.609; donor-mask leak inflates toward ~5.4.
+    assert np.isclose(shuf_clean["nll_mean"], np.log(num_cells - 1), atol=1e-2)
+    assert shuf_leaky["nll_mean"] > shuf_clean["nll_mean"] + 1.0
+
+
+def test_single_masked_mix_and_microbin_ece():
+    from run_posthoc_analysis import ece_from_tables, extract_match_microbins_for_ece
+
+    rng = np.random.default_rng(7)
+    num_cells = 10
+    n_frames = 200
+    vis = np.zeros((n_frames, num_cells), dtype=np.float32)
+    vis[:, 0] = 1.0
+
+    raw_a = rng.dirichlet(np.ones(num_cells), size=n_frames).astype(np.float32)
+    raw_b = rng.dirichlet(np.ones(num_cells), size=n_frames).astype(np.float32)
+    a_masked = apply_visibility_mask(raw_a, vis)
+    b_masked = apply_visibility_mask(raw_b, vis)
+
+    alpha = 0.4
+    mix_from_masked = apply_temperature_to_logits(
+        (1.0 - alpha) * np.log(np.clip(a_masked, 1e-8, 1.0)) + alpha * np.log(np.clip(b_masked, 1e-8, 1.0)),
+        1.0,
+        vis_masks=None,
+    )
+    mix_from_raw_once = apply_visibility_mask(
+        apply_temperature_to_logits((1.0 - alpha) * np.log(raw_a) + alpha * np.log(raw_b), 1.0, vis_masks=None),
+        vis,
+    )
+    assert np.allclose(mix_from_masked, mix_from_raw_once, atol=1e-5)
+
+    all_cells = [[int(c) for c in rng.choice(np.arange(1, num_cells), size=2, replace=False)] for _ in range(n_frames)]
+    match_idx = np.repeat(np.arange(4, dtype=np.int64), n_frames // 4)
+    exact_ece, cnt_tbl, exp_tbl, obs_tbl = extract_match_microbins_for_ece(
+        mix_from_masked, all_cells, match_idx, n_matches=4, n_micro=50, min_expected_count=0.02
+    )
+    approx_ece = ece_from_tables(cnt_tbl.sum(axis=0), exp_tbl.sum(axis=0), obs_tbl.sum(axis=0))
+    assert abs(exact_ece - approx_ece) < 0.02
+
+

@@ -3,7 +3,10 @@ __pycache__/
 *.pyc
 .pytest_cache/
 *.egg-info/
-data/
+data/*
+!data/metadata/
+data/metadata/*
+!data/metadata/mirage_catalog.csv
 outputs/
 *.dem
 *.part

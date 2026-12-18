@@ -79,7 +79,7 @@ class BeliefGRU(nn.Module):
     def forward_logits(self, global_feats: torch.Tensor, cell_feats: torch.Tensor) -> torch.Tensor:
         bsz, t_len, num_cells, d_cell = cell_feats.shape
         if self.side_clock_only:
-            # Keep only [is_t, round_elapsed_secs / 115.0]; hide all spatial, ally, enemy, smoke & vis features.
+            # Keep only [is_t, round_elapsed_secs / 115.0]; zero all remaining global and cell features.
             g_in = torch.zeros_like(global_feats)
             g_in[..., :2] = global_feats[..., :2]
             c_in = torch.zeros_like(cell_feats)

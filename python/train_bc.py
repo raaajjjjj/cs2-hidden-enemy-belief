@@ -27,6 +27,7 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--out-json", type=Path, default=None)
     args = parser.parse_args()
 
     torch.manual_seed(args.seed)
@@ -76,29 +77,96 @@ def main() -> None:
             shuffle=False,
             collate_fn=collate_round_sequences,
         )
-        test_losses, move_mses, aim_mses, fire_bces = [], [], [], []
+        valid_total = 0.0
+        sum_loss, sum_move, sum_aim, sum_fire = 0.0, 0.0, 0.0, 0.0
         with torch.no_grad():
             for batch in test_loader:
                 g = batch["global_feats"].to(device)
                 tgt = batch["bc_targets"].to(device)
                 mask = batch["bc_valid_mask"].to(device)
                 pred_cont, fire_logit = model(g)
-                denom = mask.sum().clamp(min=1.0)
-                move_mse = (((pred_cont[..., :2] - tgt[..., :2]) ** 2).mean(dim=-1) * mask).sum() / denom
-                aim_mse = (((pred_cont[..., 2:4] - tgt[..., 2:4]) ** 2).mean(dim=-1) * mask).sum() / denom
+                m_cnt = float(mask.sum().item())
+                if m_cnt <= 0.0:
+                    continue
+                valid_total += m_cnt
+                move_mse = (((pred_cont[..., :2] - tgt[..., :2]) ** 2).mean(dim=-1) * mask).sum()
+                aim_mse = (((pred_cont[..., 2:4] - tgt[..., 2:4]) ** 2).mean(dim=-1) * mask).sum()
                 mse = ((pred_cont - tgt[..., :4]) ** 2).mean(dim=-1)
                 bce_raw = F.binary_cross_entropy_with_logits(fire_logit, tgt[..., 4], reduction="none")
-                fire_bce = (bce_raw * mask).sum() / denom
-                loss = ((mse + 0.5 * bce_raw) * mask).sum() / denom
-                test_losses.append(float(loss.item()))
-                move_mses.append(float(move_mse.item()))
-                aim_mses.append(float(aim_mse.item()))
-                fire_bces.append(float(fire_bce.item()))
+                sum_move += float(move_mse.item())
+                sum_aim += float(aim_mse.item())
+                sum_fire += float((bce_raw * mask).sum().item())
+                sum_loss += float(((mse + 0.5 * bce_raw) * mask).sum().item())
+
+        denom = max(valid_total, 1.0)
+        gru_metrics = {
+            "n_valid_frames": int(valid_total),
+            "total": round(sum_loss / denom, 6),
+            "move_mse": round(sum_move / denom, 6),
+            "aim_mse": round(sum_aim / denom, 6),
+            "fire_bce": round(sum_fire / denom, 6),
+        }
+        trivial = compute_bc_trivial_baselines(train_seqs, test_seqs)
         print(
-            f"BC Held-out Test | total={np.mean(test_losses):.4f} | "
-            f"move_mse={np.mean(move_mses):.4f} | aim_mse={np.mean(aim_mses):.4f} | fire_bce={np.mean(fire_bces):.4f}",
+            f"BC Trivial Zero  | total={trivial['zero']['total']:.4f} | "
+            f"move_mse={trivial['zero']['move_mse']:.4f} | aim_mse={trivial['zero']['aim_mse']:.4f} | "
+            f"fire_bce={trivial['zero']['fire_bce']:.4f}",
             flush=True,
         )
+        print(
+            f"BC Train-Mean    | total={trivial['train_mean']['total']:.4f} | "
+            f"move_mse={trivial['train_mean']['move_mse']:.4f} | aim_mse={trivial['train_mean']['aim_mse']:.4f} | "
+            f"fire_bce={trivial['train_mean']['fire_bce']:.4f}",
+            flush=True,
+        )
+        print(
+            f"BC Held-out Test | total={gru_metrics['total']:.4f} | "
+            f"move_mse={gru_metrics['move_mse']:.4f} | aim_mse={gru_metrics['aim_mse']:.4f} | "
+            f"fire_bce={gru_metrics['fire_bce']:.4f}",
+            flush=True,
+        )
+        if args.out_json is not None:
+            args.out_json.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "seed": args.seed,
+                "epochs": args.epochs,
+                "n_train_rounds": len(train_seqs),
+                "n_test_rounds": len(test_seqs),
+                "zero": trivial["zero"],
+                "train_mean": trivial["train_mean"],
+                "gru": gru_metrics,
+            }
+            args.out_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+def compute_bc_trivial_baselines(train_seqs, test_seqs) -> dict[str, dict]:
+    """Evaluate zero and train-mean constant predictors under the exact BC frame-weighted objective."""
+    train_valid = np.concatenate([s.bc_targets[s.bc_valid_mask] for s in train_seqs], axis=0)
+    test_valid = np.concatenate([s.bc_targets[s.bc_valid_mask] for s in test_seqs], axis=0)
+    mean_vec = train_valid.mean(axis=0)
+    p_fire = float(np.clip(mean_vec[4], 1e-6, 1.0 - 1e-6))
+    mean_fire_logit = float(np.log(p_fire / (1.0 - p_fire)))
+
+    def _eval_const(pred_cont_4: np.ndarray, fire_logit: float) -> dict:
+        diff_move = ((test_valid[:, :2] - pred_cont_4[:2]) ** 2).mean(axis=-1)
+        diff_aim = ((test_valid[:, 2:4] - pred_cont_4[2:4]) ** 2).mean(axis=-1)
+        mse = ((test_valid[:, :4] - pred_cont_4[:4]) ** 2).mean(axis=-1)
+        # Stable softplus BCE with scalar logit: max(z, 0) - z*y + log(1 + exp(-|z|))
+        y = test_valid[:, 4]
+        bce = np.maximum(fire_logit, 0.0) - fire_logit * y + np.log1p(np.exp(-abs(fire_logit)))
+        total = mse + 0.5 * bce
+        return {
+            "n_valid_frames": int(len(test_valid)),
+            "total": round(float(np.mean(total)), 6),
+            "move_mse": round(float(np.mean(diff_move)), 6),
+            "aim_mse": round(float(np.mean(diff_aim)), 6),
+            "fire_bce": round(float(np.mean(bce)), 6),
+        }
+
+    return {
+        "zero": _eval_const(np.zeros(4, dtype=np.float64), 0.0),
+        "train_mean": _eval_const(mean_vec[:4].astype(np.float64), mean_fire_logit),
+    }
 
 
 if __name__ == "__main__":

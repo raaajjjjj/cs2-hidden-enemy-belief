@@ -96,13 +96,13 @@ def main() -> None:
                 probs_seeds.append(apply_temperature_to_logits(logits, temp, vis_mask))
         gru_probs = np.mean(probs_seeds, axis=0)
         prior_probs = prior.predict_sequences([seq])
-        diff_probs = apply_visibility_mask(seq.diffusion_probs, vis_mask)
+        diff_probs = seq.diffusion_probs
 
         raw_rows = load_raw_round_frames(Path(f"data/processed/shards/{seq.match_id}.jsonl"), seq.round_num, seq.observer_side)
 
         # Subsample to 2 Hz (every 4th frame of 8 Hz) for crisp interactive web payload
         frames_out = []
-        for t_idx in range(0, len(raw_rows), 2):
+        for t_idx in range(0, len(raw_rows), 4):
             row = raw_rows[t_idx]
             obs = row["obs"]
             tgt = row["target"]
@@ -222,9 +222,13 @@ def main() -> None:
         ax.set_yticks([])
         ax.set_title(f"t = {fr['t']:.1f}s | K={fr['k']} | GRU NLL={fr['gru_nll']:.2f}")
 
-    handles, labels = axes[0].get_legend_handles_labels()
-    if handles:
-        fig.legend(handles, labels, loc="upper right", ncol=3)
+    seen_labels: dict[str, object] = {}
+    for ax in axes:
+        for h, lbl in zip(*ax.get_legend_handles_labels()):
+            if lbl not in seen_labels:
+                seen_labels[lbl] = h
+    if seen_labels:
+        fig.legend(list(seen_labels.values()), list(seen_labels.keys()), loc="upper right", ncol=3)
     sm_cbar = plt.cm.ScalarMappable(cmap=cmap, norm=norm)
     sm_cbar.set_array([])
     fig.colorbar(sm_cbar, ax=axes, shrink=0.82, label="Predicted unseen enemy probability")

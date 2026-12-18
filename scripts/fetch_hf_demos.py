@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import shutil
 import subprocess
 import urllib.request
 from pathlib import Path
@@ -68,35 +69,47 @@ def download_file(remote_path: str, out_dir: Path) -> bool:
     tmp_dest = out_dir / f"{filename}.part"
     url = f"{HF_RAW_BASE}/{remote_path}"
     print(f"[start] {filename}", flush=True)
-    cmd = [
-        "curl.exe",
-        "-sSL",
-        "-C",
-        "-",
-        "--fail",
-        "--retry",
-        "2",
-        "--retry-delay",
-        "3",
-        "--retry-all-errors",
-        "--connect-timeout",
-        "15",
-        "--max-time",
-        "240",
-        "--speed-limit",
-        "25000",
-        "--speed-time",
-        "20",
-        "-o",
-        str(tmp_dest),
-        url,
-    ]
-    res = subprocess.run(cmd)
-    if res.returncode != 0:
-        print(f"[fail]  {filename} (curl exit {res.returncode})", flush=True)
-        if tmp_dest.exists():
-            tmp_dest.unlink()
-        return False
+    curl_bin = shutil.which("curl") or shutil.which("curl.exe")
+    if curl_bin is not None:
+        cmd = [
+            curl_bin,
+            "-sSL",
+            "-C",
+            "-",
+            "--fail",
+            "--retry",
+            "2",
+            "--retry-delay",
+            "3",
+            "--retry-all-errors",
+            "--connect-timeout",
+            "15",
+            "--max-time",
+            "240",
+            "--speed-limit",
+            "25000",
+            "--speed-time",
+            "20",
+            "-o",
+            str(tmp_dest),
+            url,
+        ]
+        res = subprocess.run(cmd)
+        if res.returncode != 0:
+            print(f"[fail]  {filename} (curl exit {res.returncode})", flush=True)
+            if tmp_dest.exists():
+                tmp_dest.unlink()
+            return False
+    else:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "cs2-belief-research"})
+            with urllib.request.urlopen(req, timeout=240) as resp, open(tmp_dest, "wb") as out_f:
+                shutil.copyfileobj(resp, out_f, length=1024 * 1024)
+        except Exception as exc:
+            print(f"[fail]  {filename} (urllib error: {exc})", flush=True)
+            if tmp_dest.exists():
+                tmp_dest.unlink()
+            return False
     tmp_dest.replace(dest)
     print(f"[done]  {filename} ({dest.stat().st_size / (1024 * 1024):.1f} MB)", flush=True)
     return True
