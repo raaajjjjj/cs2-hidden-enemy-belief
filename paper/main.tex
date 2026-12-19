@@ -105,23 +105,25 @@ For $K$ legally known unseen alive enemies in cells $\mathcal{U}_t = \{c_1, \dot
 
 \begin{figure*}[t]
 \centering
-\includegraphics[width=0.78\textwidth]{../docs/figures/heatmap_over_time.png}
+\includegraphics[width=0.68\textwidth]{../docs/figures/heatmap_over_time.png}
 \caption{Out-of-fold 3-seed \texttt{BeliefGRU} spatial probability trajectory over the \texttt{de\_mirage} radar during a held-out pro round (\texttt{depo-vs-winners-m2-mirage}, Round 1, CT POV). Cyan triangles denote allies, translucent circles denote active smokes, and green crosses show true unseen opponent locations.}
 \label{fig:heatmap}
+\vspace{-4pt}
 \end{figure*}
 
 \begin{figure*}[t]
 \centering
-\begin{minipage}[t]{0.39\textwidth}
+\begin{minipage}[t]{0.34\textwidth}
 \centering
 \includegraphics[width=\textwidth]{../docs/figures/oof_reliability_model_eqmass.png}
 \end{minipage}\hspace{0.04\textwidth}
-\begin{minipage}[t]{0.39\textwidth}
+\begin{minipage}[t]{0.34\textwidth}
 \centering
 \includegraphics[width=\textwidth]{../docs/figures/oof_reliability_transformer_eqmass.png}
 \end{minipage}
 \caption{Equal-mass expected-count calibration ($K \cdot p_c$ vs.\ empirical count $n_c$, $K \cdot p_c \ge 0.02$) across 30 held-out OOF matches. \textbf{Left:} Calibrated 3-seed \texttt{BeliefGRU} ensemble (ECE $= 0.00072$). \textbf{Right:} Calibrated 3-seed \texttt{BeliefTransformer} ensemble (ECE $= 0.00106$, reduced $4.3\times$ from single-seed $0.00458$).}
 \label{fig:cal}
+\vspace{-4pt}
 \end{figure*}
 
 \subsection{Primary Comparison Against Mixture and Prior Baselines}
@@ -133,7 +135,7 @@ Under a same-(\texttt{side}, \texttt{time}) shuffle null using unmasked calibrat
 Our post-hoc \texttt{Side+Clock Only} GRU establishes the true non-spatial baseline. Because it learns continuous round-clock trajectories rather than discrete bin lookups, \texttt{Side+Clock Only} beats the count-based \texttt{EmpiricalPrior} overall (4.2107 vs.\ 4.3210, diff $-0.1103$ $[-0.1165, -0.1047]$) and on \texttt{never\_seen} (3.8140 vs.\ 3.9818, diff $-0.1179$ frame bootstrap), while still losing dynamically to \texttt{Diffusion} by $+0.6411$ nats in $0\text{--}15\text{ s}$ ($[+0.6005, +0.6798]$, 0/30 wins) and to \texttt{MixRegimeLogLin} by $+0.6597$ nats in $0\text{--}15\text{ s}$. Consequently, the genuine spatial-history gain on \texttt{never\_seen} is \textbf{$-0.1607$ target-weighted nats} for \texttt{BeliefGRU} (3.6533 vs.\ 3.8140; frame bootstrap $-0.2061$ $[-0.2292, -0.1829]$, 30/30 matches, $p < 5\times 10^{-5}$) and \textbf{$-0.1671$ target-weighted nats} for \texttt{BeliefTransformer} (3.6469 vs.\ 3.8140; frame bootstrap $-0.2057$ $[-0.2278, -0.1840]$)---roughly half the gap implied by comparing against the coarser count prior (3.9818). Against \texttt{Side+Clock Only} in $0\text{--}15\text{ s}$, \texttt{BeliefGRU}, \texttt{BeliefTransformer}, and \texttt{BeliefMLP} gain $-1.6701$, $-1.6178$, and $-1.7602$ nats (all 30/30 wins, $p < 5\times 10^{-5}$).
 
 \subsection{Feature Engineering vs.\ Sequence History, Ensembling, and Calibration}
-Comparing 3-seed memoryless \texttt{BeliefMLP} ($T=1$) against \texttt{BeliefGRU} and \texttt{BeliefTransformer} reveals a striking practical ordering: \emph{input features, ensembling, and calibration outweigh neural architecture choice}. Tick-$t$ coordinates and exponentially decayed \texttt{last\_seen} features already capture 96.7\% of the overall NLL reduction over \texttt{MixRegimeLogLin} (0.4577 vs.\ 0.4734 nats; 3.6773 vs.\ 3.6616 NLL). Crucially, \textbf{\texttt{BeliefMLP} outperforms \texttt{BeliefGRU} in $0\text{--}15\text{ s}$ across all 30/30 matches} (3.0552 vs.\ 3.1386, frame diff $-0.0901$ $[-0.1007, -0.0800]$, $p < 5\times 10^{-5}$), driven by $0\text{--}2\text{ s}$ (1.9990 vs.\ 2.2029) where \texttt{BeliefMLP}'s direct residual block accesses tick-$t$ sightings without recurrent bottleneck smoothing (with $0\text{--}15\text{ s}$ fine breakdown: GRU 2.2029/3.1360/3.6901 vs.\ MLP 1.9990/3.0213/3.6949 vs.\ Transformer 2.1865/3.2193/3.7561 in $0\text{--}2\text{ s}$ / $2\text{--}5\text{ s}$ / $5\text{--}15\text{ s}$). Sequence models win back on \texttt{never\_seen} ($-0.0453$ nats GRU vs.\ MLP, $[-0.0528, -0.0371]$, 28/30 matches, $p < 5\times 10^{-5}$) and overall ($-0.0157$ nats GRU vs.\ MLP, $[-0.0227, -0.0082]$, 22/30 matches, $p < 5\times 10^{-5}$) by integrating negative evidence over cleared corridors (Fig.~\ref{fig:heatmap}). Meanwhile, both 3-seed \texttt{BeliefMLP} (4.16693) and \texttt{BeliefGRU} (4.16690) are statistically tied in $15\text{ s}+$ ($p = 0.359$).
+Comparing 3-seed memoryless \texttt{BeliefMLP} ($T=1$) against \texttt{BeliefGRU} and \texttt{BeliefTransformer} reveals a striking practical ordering: \emph{input features, ensembling, and calibration outweigh neural architecture choice}. Tick-$t$ coordinates and exponentially decayed \texttt{last\_seen} features already capture 96.7\% of the overall NLL reduction over \texttt{MixRegimeLogLin} (0.4577 vs.\ 0.4734 nats; 3.6773 vs.\ 3.6616 NLL). Crucially, \textbf{\texttt{BeliefMLP} outperforms \texttt{BeliefGRU} in $0\text{--}15\text{ s}$ across all 30/30 matches} (3.0552 vs.\ 3.1386, frame diff $-0.0901$ $[-0.1007, -0.0800]$, $p < 5\times 10^{-5}$), driven by $0\text{--}2\text{ s}$ (1.9990 vs.\ 2.2029), where we hypothesize that \texttt{BeliefMLP}'s direct residual block accesses tick-$t$ sightings without recurrent bottleneck smoothing (a skip-connection \texttt{BeliefGRU} ablation was not run; $0\text{--}15\text{ s}$ fine breakdown: GRU 2.2029/3.1360/3.6901 vs.\ MLP 1.9990/3.0213/3.6949 vs.\ Transformer 2.1865/3.2193/3.7561 in $0\text{--}2\text{ s}$ / $2\text{--}5\text{ s}$ / $5\text{--}15\text{ s}$). Sequence models win back on \texttt{never\_seen} ($-0.0453$ nats GRU vs.\ MLP, $[-0.0528, -0.0371]$, 28/30 matches, $p < 5\times 10^{-5}$) and overall ($-0.0157$ nats GRU vs.\ MLP, $[-0.0227, -0.0082]$, 22/30 matches, $p < 5\times 10^{-5}$) by integrating negative evidence over cleared corridors (Fig.~\ref{fig:heatmap}). Meanwhile, both 3-seed \texttt{BeliefMLP} (4.16693) and \texttt{BeliefGRU} (4.16690) are statistically tied in $15\text{ s}+$ ($p = 0.359$).
 
 Ensembling 3 seeds produces gains \textbf{3--6$\times$ larger} than the architecture gaps between sequence models and \texttt{BeliefMLP}: 3-seed averaging reduces overall NLL by $-0.0454$ nats for \texttt{BeliefGRU} (3.7070 $\to$ 3.6616, $[-0.0511, -0.0402]$), $-0.0571$ nats for \texttt{BeliefTransformer} (3.7281 $\to$ 3.6710, $[-0.0616, -0.0527]$), and $-0.0357$ nats for \texttt{BeliefMLP} (3.7130 $\to$ 3.6773), whereas the equal-budget architecture gaps are only $-0.0157$ nats (\texttt{BeliefGRU} vs.\ \texttt{BeliefMLP}) and $-0.0095$ nats (\texttt{BeliefGRU} vs.\ \texttt{BeliefTransformer}, $[-0.0158, -0.0033]$, $p = 0.0015$, GRU winning 20/30 matches overall and 30/30 in $0\text{--}15\text{ s}$ by $-0.0523$ nats $[-0.0580, -0.0462]$, while Transformer edges target-weighted \texttt{never\_seen} 3.6469 vs.\ 3.6533).
 
@@ -151,6 +153,11 @@ Finally, a leakage-free GRU behavior-cloning baseline predicting next-tick veloc
 \section{Limitations \& Conclusion}
 Key limitations and Slice~2 targets include: assuming instantaneous lossless teammate callouts and omitting audio channels; evaluating single-patch (14141) pro \texttt{de\_mirage} data (where flat $155 \times 4$ linear encoding requires retraining per map rather than message passing over \texttt{MapCells.neighbors}); omitting explicit smoke/inferno channels from neural inputs beyond the Rust visibility filter; minor Slice~1 observation approximations (\texttt{Planted} exposing exact coordinates before sighting, \texttt{DroppedVisible} overloading spotted carriers, tick-0 opponent spawns seeding diffusion prior to first contact, filtering zero-unseen-enemy frames rather than retaining \texttt{valid\_mask=0} steps, and missing a direct tick-$t$ residual skip in \texttt{BeliefGRU}); 2.11\% centroid-vs.-body visibility edge cases; and global scalar temperature slightly blunting $0\text{--}15\text{ s}$ NLL (3.1119 $\to$ 3.1386). Conditioning temperature on sighting recency and feeding calibrated spatial beliefs into downstream RL policies (analogous to \textit{Ataraxos}'s belief-guided search) are natural next steps.
 
+\section*{Code and Data Availability}
+Code, tests, catalog metadata, post-hoc scripts, and \texttt{CHANGELOG.md} are available in our public repository (header URL); metrics were generated at commit \texttt{46d068e} and this PDF release is tagged \texttt{v1.0-slice1}. This work is strictly offline \texttt{.dem} replay analysis (no live-game access, memory reading, or overlays). Metadata come from \texttt{blanchon/opencs2\_dataset\_demo} (\texttt{CC-BY-4.0}) \cite{opencs2_2026}; raw HLTV \texttt{.dem} files are not redistributed.
+
+{\renewcommand{\baselinestretch}{0.92}\selectfont
 \bibliographystyle{IEEEtran}
 \bibliography{references}
+}
 \end{document}
