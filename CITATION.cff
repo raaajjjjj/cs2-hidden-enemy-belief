@@ -1,0 +1,41 @@
+cff-version: 1.2.0
+message: "If you use this software or preprint, please cite it using the metadata from this file."
+title: "Calibrated Belief-State Estimation Under Partial Observability in Counter-Strike 2"
+type: software
+authors:
+  - family-names: Verma
+    given-names: Raj
+    affiliation: "Poornima University"
+version: "v1.0-slice1"
+date-released: "2026-12-19"
+license: MIT
+repository-code: "https://github.com/raaajjjjj/cs2-hidden-enemy-belief"
+url: "https://doi.org/10.5281/zenodo.25404680"
+doi: "10.5281/zenodo.25404680"
+identifiers:
+  - type: doi
+    value: "10.5281/zenodo.25404680"
+    description: "Zenodo preprint record (v1.0-slice1, CC-BY-4.0)"
+  - type: doi
+    value: "10.5281/zenodo.25404679"
+    description: "Zenodo concept DOI (all versions of the preprint)"
+keywords:
+  - counter-strike 2
+  - belief-state estimation
+  - partial observability
+  - pomdp
+  - probability calibration
+  - esports analytics
+  - game ai
+preferred-citation:
+  type: unpublished
+  title: "Calibrated Belief-State Estimation Under Partial Observability in Counter-Strike 2"
+  authors:
+    - family-names: Verma
+      given-names: Raj
+      affiliation: "Poornima University"
+  year: 2026
+  month: 12
+  doi: "10.5281/zenodo.25404680"
+  url: "https://doi.org/10.5281/zenodo.25404680"
+  notes: "Preprint archived on Zenodo (version v1.0-slice1, CC-BY-4.0). Code release tag v1.0-slice1; evaluated metrics commit 46d068e."

@@ -12,5 +12,8 @@ license: mit
 
 # CS2 Hidden Enemy Belief Explorer
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25404680.svg)](https://doi.org/10.5281/zenodo.25404680)
+
 Interactive visualizer for **Zero-Leakage POMDP Belief Estimation over Unseen Opponents in CS2** (`de_mirage`, 8 Hz Rust ETL + PyTorch).
-GitHub Repository: https://github.com/raaajjjjj/cs2-hidden-enemy-belief
+- **Preprint (Zenodo):** https://doi.org/10.5281/zenodo.25404680
+- **GitHub Repository:** https://github.com/raaajjjjj/cs2-hidden-enemy-belief

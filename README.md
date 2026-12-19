@@ -1,10 +1,11 @@
 # Calibrated Belief About Hidden Enemy Positions from CS2 Demos
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25404680.svg)](https://doi.org/10.5281/zenodo.25404680)
 [![Gate.md PASS](https://img.shields.io/badge/Slice%201%20Gate-PASS%20(30%20Matches%20OOF)-2ea44f)](#30-match-5-fold-gate-results-de_mirage)
 [![Rust](https://img.shields.io/badge/ETL-Rust%20%2B%20awpy%203.7-orange)](#repository-structure)
 [![PyTorch](https://img.shields.io/badge/Modeling-PyTorch-ee4c2c)](#repository-structure)
 
-> **Interactive Mirage Radar Explorer:** [docs/index.html](https://raaajjjjj.github.io/cs2-hidden-enemy-belief/) *(enable GitHub Pages on `main` / `/docs`)* · **Hugging Face Space App:** [spaces/app.py](spaces/app.py) · **Paper:** [paper/main.tex](paper/main.tex) ([PDF](paper/main.pdf)) · **Changelog:** [CHANGELOG.md](CHANGELOG.md) · **Author:** Raj Verma (Poornima University)
+> **Interactive Mirage Radar Explorer:** [docs/index.html](https://raaajjjjj.github.io/cs2-hidden-enemy-belief/) *(enable GitHub Pages on `main` / `/docs`)* · **Hugging Face Space App:** [spaces/app.py](spaces/app.py) · **Paper:** [paper/main.tex](paper/main.tex) ([PDF](paper/main.pdf) · [Zenodo Preprint](https://doi.org/10.5281/zenodo.25404680)) · **Changelog:** [CHANGELOG.md](CHANGELOG.md) · **Author:** Raj Verma (Poornima University)
 
 > **Offline Replay Analysis Only:** This repository performs strictly **offline `.dem` replay analysis** for research and evaluation. It contains **no live-game access, no process/memory reading, no network interception, and no in-game overlays or anti-cheat interaction**.
 
@@ -110,4 +111,24 @@ python python/train_bc.py --shards-dir data/processed/shards --map-json data/pro
 
 # 7. Run Python unit tests
 pytest -v
+```
+
+---
+
+## Citation
+
+If you use this repository or preprint, please cite it using [CITATION.cff](CITATION.cff) or the Zenodo DOI ([`10.5281/zenodo.25404680`](https://doi.org/10.5281/zenodo.25404680)):
+
+```bibtex
+@misc{verma2026cs2belief,
+  author       = {Verma, Raj},
+  title        = {Calibrated Belief-State Estimation Under Partial Observability in Counter-Strike 2},
+  year         = {2026},
+  month        = dec,
+  publisher    = {Zenodo},
+  version      = {v1.0-slice1},
+  doi          = {10.5281/zenodo.25404680},
+  url          = {https://doi.org/10.5281/zenodo.25404680},
+  note         = {Preprint (CC-BY-4.0); code available at https://github.com/raaajjjjj/cs2-hidden-enemy-belief}
+}
 ```
