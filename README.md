@@ -1,11 +1,11 @@
 # Calibrated Belief About Hidden Enemy Positions from CS2 Demos
 
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25404680.svg)](https://doi.org/10.5281/zenodo.25404680)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25404679.svg)](https://doi.org/10.5281/zenodo.25404679)
 [![Gate.md PASS](https://img.shields.io/badge/Slice%201%20Gate-PASS%20(30%20Matches%20OOF)-2ea44f)](#30-match-5-fold-gate-results-de_mirage)
 [![Rust](https://img.shields.io/badge/ETL-Rust%20%2B%20awpy%203.7-orange)](#repository-structure)
 [![PyTorch](https://img.shields.io/badge/Modeling-PyTorch-ee4c2c)](#repository-structure)
 
-> **Interactive Mirage Radar Explorer:** [docs/index.html](https://raaajjjjj.github.io/cs2-hidden-enemy-belief/) *(enable GitHub Pages on `main` / `/docs`)* · **Hugging Face Space App:** [spaces/app.py](spaces/app.py) · **Paper:** [paper/main.tex](paper/main.tex) ([PDF](paper/main.pdf) · [Zenodo Preprint](https://doi.org/10.5281/zenodo.25404680)) · **Changelog:** [CHANGELOG.md](CHANGELOG.md) · **Author:** Raj Verma (Poornima University)
+> **Interactive Mirage Radar Explorer:** [docs/index.html](https://raaajjjjj.github.io/cs2-hidden-enemy-belief/)  · **Hugging Face Space App:** [spaces/app.py](spaces/app.py) · **Paper:** [paper/main.tex](paper/main.tex) ([PDF](paper/main.pdf) · [Zenodo Preprint (Concept DOI)](https://doi.org/10.5281/zenodo.25404679)) · **Changelog:** [CHANGELOG.md](CHANGELOG.md) · **Author:** Raj Verma (Poornima University)
 
 > **Offline Replay Analysis Only:** This repository performs strictly **offline `.dem` replay analysis** for research and evaluation. It contains **no live-game access, no process/memory reading, no network interception, and no in-game overlays or anti-cheat interaction**.
 
